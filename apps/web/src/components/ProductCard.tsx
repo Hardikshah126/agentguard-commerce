@@ -19,17 +19,35 @@ export function ProductCard({ product }: { product: Product }) {
   const colors = distinctColors(product);
   const sizes = distinctSizes(product);
   const useCase = product.attributes?.use_case;
+  const image = product.images[0];
 
   return (
     <div className="flex flex-col overflow-hidden rounded-lg border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
-      {/* Day 2 has no real product photography -- a deliberate placeholder,
-          not a broken <img>, is the honest thing to show here. Real images
-          arrive with visual polish (implementation-plan.md Day 12). */}
-      <div className="flex aspect-square items-center justify-center bg-gradient-to-br from-neutral-100 to-neutral-200 dark:from-neutral-800 dark:to-neutral-900">
-        <span className="text-5xl font-bold text-neutral-300 dark:text-neutral-700">
-          {product.name.charAt(0)}
-        </span>
-      </div>
+      {image ? (
+        // Local, static /public SVG placeholders (see
+        // database/seed/seed_day1.py) -- plain <img>, not next/image,
+        // because next/image blocks SVG by default and enabling it needs
+        // extra config (dangerouslyAllowSVG) this doesn't warrant yet.
+        // Real photography can replace these files later
+        // (implementation-plan.md Day 12) with no code change here --
+        // revisit next/image then, when there's an actual optimization
+        // case (JPEG/PNG, real bandwidth) to make it worth the config.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={image}
+          alt={product.name}
+          className="aspect-square w-full object-cover"
+        />
+      ) : (
+        // Only reachable if a product is ever seeded with no image at all
+        // -- not the current catalog, but kept as a graceful fallback
+        // rather than an empty box.
+        <div className="flex aspect-square items-center justify-center bg-gradient-to-br from-neutral-100 to-neutral-200 dark:from-neutral-800 dark:to-neutral-900">
+          <span className="text-5xl font-bold text-neutral-300 dark:text-neutral-700">
+            {product.name.charAt(0)}
+          </span>
+        </div>
+      )}
 
       <div className="flex flex-1 flex-col gap-1 p-4">
         <div className="flex items-baseline justify-between gap-2">
