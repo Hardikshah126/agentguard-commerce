@@ -20,9 +20,18 @@ class Settings(BaseSettings):
     # Never logged, never passed to the AI agent or the frontend — see
     # docs/security.md §3. Only services/payments (Day 8+) and
     # scripts/spike_razorpay.py (Day 1, standalone) may read these.
+    # services/agent (the LLM-driven code) must never import this Settings
+    # field, and there is no code path from services/agent to Razorpay.
     razorpay_key_id: str | None = None
     razorpay_key_secret: str | None = None
     razorpay_webhook_secret: str | None = None
+
+    # Read only by services/agent/llm.py. A separate credential from the
+    # Razorpay keys above -- the LLM has no financial authority and no path
+    # to Razorpay, so there is no reason these two credential sets ever need
+    # to be visible to the same module.
+    anthropic_api_key: str | None = None
+    anthropic_model: str = "claude-opus-5"
 
 
 @lru_cache

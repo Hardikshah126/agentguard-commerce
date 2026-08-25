@@ -1,0 +1,137 @@
+"use client";
+
+import { useState } from "react";
+
+import { ProductCard } from "@/components/ProductCard";
+import type { Product } from "@/lib/types";
+
+/**
+ * Day 3 conversational shopping panel. Client Component (needs message-list
+ * state and fetch-on-submit) -- everything else on this page stays server-
+ * rendered per Day 2. Talks to the SAME-ORIGIN /api/chat route, not the
+ * FastAPI backend directly, so the backend's address stays a server-only
+ * secret (apps/web/src/app/api/chat/route.ts proxies it) -- the same
+ * principle as lib/api.ts's server-only API_BASE_URL.
+ */
+
+interface ChatMessage {
+  role: "customer" | "agent";
+  text: string;
+  products?: Product[];
+}
+
+interface ChatApiResponse {
+  session_id: string;
+  reply: string;
+  products: Product[];
+}
+
+export function ChatPanel() {
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function sendMessage(text: string) {
+    const trimmed = text.trim();
+    if (!trimmed || loading) return;
+
+    setMessages((prev) => [...prev, { role: "customer", text: trimmed }]);
+    setInput("");
+    setLoading(true);
+    setError(null);
+
+    try {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: trimmed, session_id: sessionId }),
+      });
+
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(body?.detail ?? `Request failed (${response.status})`);
+      }
+
+      const data: ChatApiResponse = await response.json();
+      setSessionId(data.session_id);
+      setMessages((prev) => [
+        ...prev,
+        { role: "agent", text: data.reply, products: data.products },
+      ]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <section className="flex flex-col gap-4 rounded-lg border border-neutral-200 p-4 dark:border-neutral-800">
+      <div>
+        <h2 className="font-semibold">Ask UrbanKicks</h2>
+        <p className="text-sm text-neutral-500">
+          Try: &ldquo;I need running shoes under Rs 5,000 for daily
+          training. I don&apos;t want black.&rdquo;
+        </p>
+      </div>
+
+      {messages.length > 0 && (
+        <div className="flex flex-col gap-4">
+          {messages.map((message, index) => (
+            <div key={index} className="flex flex-col gap-2">
+              <div
+                className={
+                  message.role === "customer"
+                    ? "self-end rounded-lg bg-neutral-900 px-3 py-2 text-sm text-white dark:bg-white dark:text-neutral-900"
+                    : "self-start rounded-lg bg-neutral-100 px-3 py-2 text-sm dark:bg-neutral-800"
+                }
+              >
+                {message.text}
+              </div>
+              {message.products && message.products.length > 0 && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {message.products.map((product) => (
+                    <ProductCard key={product.id} product={product} />
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {loading && <p className="text-sm text-neutral-500">Thinking…</p>}
+      {error && (
+        <p className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-400">
+          {error}
+        </p>
+      )}
+
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void sendMessage(input);
+        }}
+        className="flex gap-2"
+      >
+        <input
+          type="text"
+          value={input}
+          onChange={(event) => setInput(event.target.value)}
+          placeholder="I need running shoes under Rs 5,000..."
+          disabled={loading}
+          className="flex-1 rounded border border-neutral-300 bg-transparent px-3 py-2 text-sm dark:border-neutral-700"
+        />
+        <button
+          type="submit"
+          disabled={loading || !input.trim()}
+          className="rounded bg-neutral-900 px-4 py-2 text-sm text-white disabled:opacity-50 dark:bg-white dark:text-neutral-900"
+        >
+          Send
+        </button>
+      </form>
+    </section>
+  );
+}

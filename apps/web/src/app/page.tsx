@@ -1,16 +1,19 @@
 import Link from "next/link";
 
+import { ChatPanel } from "@/components/ChatPanel";
 import { ProductCard } from "@/components/ProductCard";
 import { searchCatalog } from "@/lib/api";
 import type { Product } from "@/lib/types";
 
 /**
- * Day 2 catalog page. Server Component: filters are a plain GET form (no
- * client JS needed), the backend is the only source of product data (per
- * docs/implementation-plan.md Day 2 -- "consume the backend catalog API
- * rather than hardcoding product data"), and the one place a rupee number
- * from a human becomes paise is the max-price conversion below -- money
- * is paise everywhere past that point, per AD-06.
+ * Catalog + conversational shopping page. The catalog grid/filters below
+ * are still the Day 2 Server Component (no client JS needed for browsing);
+ * ChatPanel is the Day 3 addition and is the only Client Component on this
+ * page, since it needs message-list state (docs/implementation-plan.md
+ * Day 3 -- "extend the existing catalog page", not replace it). The
+ * backend is the only source of product data in both paths; the one place
+ * a rupee number from a human becomes paise is the max-price conversion
+ * below -- money is paise everywhere past that point, per AD-06.
  */
 
 type SearchParams = { [key: string]: string | string[] | undefined };
@@ -72,10 +75,11 @@ export default async function Home({
       <header>
         <h1 className="text-2xl font-semibold">UrbanKicks</h1>
         <p className="text-sm text-neutral-500">
-          AgentGuard Commerce catalog. Chat, cart, and checkout arrive in
-          later phases.
+          AgentGuard Commerce. Cart and checkout arrive in later phases.
         </p>
       </header>
+
+      <ChatPanel />
 
       <form
         method="get"

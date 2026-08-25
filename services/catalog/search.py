@@ -40,6 +40,7 @@ def search_products(
     color: str | None = None,
     exclude_color: str | None = None,
     available_only: bool = False,
+    use_case: str | None = None,
 ) -> list[dict]:
     """Structured catalog search.
 
@@ -48,7 +49,10 @@ def search_products(
     JSONB array (there is no first-class `products.color` column -- color
     is variant-scoped per docs/data-model.md), using a case-insensitive
     substring match so a variant color like "White/Blue" matches a `color`
-    filter of "white" or "blue".
+    filter of "white" or "blue". `use_case` matches `metadata->>'use_case'`
+    (e.g. "daily_training", "road_running") -- added for Day 3's AI agent
+    (services/agent/tools.py), which is the first caller that needs it; the
+    Day 2 HTTP endpoint doesn't expose it as a query param yet.
 
     Results are always restricted to `active = true` products for the
     seeded merchant, and ordered deterministically (price ascending, then
@@ -85,6 +89,10 @@ def search_products(
             "WHERE v->>'color' ILIKE %(exclude_color_like)s)"
         )
         params["exclude_color_like"] = f"%{exclude_color}%"
+
+    if use_case:
+        conditions.append("metadata->>'use_case' ILIKE %(use_case)s")
+        params["use_case"] = use_case
 
     if available_only:
         conditions.append("stock > 0")

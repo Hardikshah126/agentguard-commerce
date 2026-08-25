@@ -6,10 +6,11 @@ Buildathon project. See `docs/` for the full architecture — start with
 `docs/architecture.md` and `docs/architecture-decisions.md` if you're new to
 the repo. This README only covers local setup.
 
-**Status: Day 1 (foundation) complete.** Only `GET /health`, the database
-schema for `merchants`/`agents`/`customers`/`products`, and the UrbanKicks
-seed data exist so far. No shopping, cart, AgentGuard, or payment logic yet
-— see `docs/implementation-plan.md` for what's next.
+**Status: Day 3 (AI shopping) complete.** Catalog search, product lookup,
+and a conversational shopping agent (`POST /agent/chat`, using
+search_products/get_product/recommend_products tools only) exist. No cart,
+checkout, AgentGuard, or payment logic yet — see `docs/implementation-plan.md`
+for what's next.
 
 ## Prerequisites
 
@@ -64,10 +65,24 @@ npm run dev
 ```
 
 Requires the Postgres container from step 2 to be running (the database
-tests connect to it directly). 20 tests as of Day 1: health endpoint,
-config without Razorpay/DB configured, DB connectivity, migration tracking,
-seed correctness, paise-typing, and the constraint invariants
-`docs/data-model.md` calls database-enforced.
+tests connect to it directly). 73 tests as of Day 3 (72 run without any LLM
+or Razorpay credentials; one real end-to-end agent test skips gracefully
+without `ANTHROPIC_API_KEY` rather than faking success — see
+`tests/api/test_agent_chat.py`).
+
+## AI shopping agent (Day 3)
+
+`POST /agent/chat` needs a real Anthropic API key to do anything beyond
+returning a 503:
+
+1. Get a key from https://console.anthropic.com/ (Settings > API Keys).
+2. Put it in `.env` as `ANTHROPIC_API_KEY`.
+3. Restart the API. Try: `curl -X POST http://127.0.0.1:8000/agent/chat -H "Content-Type: application/json" -d '{"message": "I need running shoes under Rs 5,000 for daily training. I dont want black."}'`
+
+Without a key, the chat UI on the frontend still renders correctly and
+surfaces the resulting 503 as an inline error -- it does not crash or fake
+a response. See `docs/architecture-decisions.md` and the Day 3 report for
+what was verified with a fake LLM provider vs. what still needs a real key.
 
 ## Razorpay Test Mode
 

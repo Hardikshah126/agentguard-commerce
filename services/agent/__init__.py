@@ -1,4 +1,5 @@
-"""AI commerce agent orchestration (intent, search, recommend, upsell, cart, checkout tools).
+"""AI commerce agent: intent understanding, catalog tool use, recommendation.
 
-Not implemented yet — see docs/implementation-plan.md, Day 3.
+See llm.py (provider abstraction), tools.py (the narrow, validated tool
+surface), orchestrator.py (the agentic loop + session store).
 """
