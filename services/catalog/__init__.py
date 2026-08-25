@@ -1,4 +1,1 @@
-"""Catalog search and product retrieval.
-
-Not implemented yet — see docs/implementation-plan.md, Day 2.
-"""
+"""Catalog search and product retrieval. See services/catalog/search.py."""
