@@ -27,7 +27,7 @@ PRODUCTS = [
         "category": "running_shoes",
         "price_paise": 449_900,  # Rs 4,499
         "stock": 27,
-        "images": ["/products/nike-air-run-white.svg"],
+        "images": ["/products/nike_air_running_shoe.jpg"],
         "variants": [{"color": "White/Blue", "size": ["7", "8", "9", "10"]}],
         "metadata": {"use_case": "daily_training", "cushioning": "high"},
         "complements": ["performance-socks"],  # resolved to product ids after insert
@@ -41,7 +41,7 @@ PRODUCTS = [
         "category": "running_shoes",
         "price_paise": 399_900,  # Rs 3,999
         "stock": 34,
-        "images": ["/products/adidas-runner-grey.svg"],
+        "images": ["/products/adidas_runner.jpg"],
         "variants": [{"color": "Grey", "size": ["7", "8", "9", "10", "11"]}],
         "metadata": {"use_case": "daily_training", "cushioning": "medium"},
         "complements": ["performance-socks"],
@@ -55,7 +55,7 @@ PRODUCTS = [
         "category": "running_shoes",
         "price_paise": 479_900,  # Rs 4,799
         "stock": 19,
-        "images": ["/products/puma-velocity-white-grey.svg"],
+        "images": ["/products/puma_velocity2.jpg"],
         "variants": [{"color": "White/Grey", "size": ["8", "9", "10"]}],
         "metadata": {"use_case": "road_running", "cushioning": "medium"},
         "complements": ["performance-socks", "running-bottle"],
@@ -69,7 +69,7 @@ PRODUCTS = [
         "category": "running_accessory",
         "price_paise": 59_900,  # Rs 599
         "stock": 120,
-        "images": ["/products/performance-socks-white.svg"],
+        "images": ["/products/socks.jpg"],
         "variants": [{"color": "White", "size": ["S", "M", "L"]}],
         "metadata": {"use_case": "daily_training"},
         "complements": [],
@@ -83,7 +83,7 @@ PRODUCTS = [
         "category": "running_accessory",
         "price_paise": 79_900,  # Rs 799
         "stock": 80,
-        "images": ["/products/running-bottle-black.svg"],
+        "images": ["/products/running_bottle.jpg"],
         "variants": [{"color": "Black", "size": ["500ml"]}],
         "metadata": {"use_case": "road_running"},
         "complements": [],
