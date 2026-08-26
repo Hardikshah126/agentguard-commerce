@@ -1,7 +1,7 @@
 """A scripted LLMProvider test double.
 
 Used to test the orchestrator's tool-dispatch loop, session handling, and
-the /agent/chat endpoint deterministically -- without ANTHROPIC_API_KEY.
+the /agent/chat endpoint deterministically -- without GEMINI_API_KEY.
 This proves the wiring (tool execution against the real DB, argument
 validation, history threading, response assembly); it is explicitly NOT a
 substitute for testing real natural-language understanding, which needs an

@@ -4,7 +4,7 @@ These prove the tool-dispatch loop, session/history threading, and
 preference-refinement wiring all work correctly end-to-end against the
 real seeded database -- everything except actual natural-language
 understanding, which needs a real model (see test_agent_chat.py for the
-real-LLM integration test, skipped without ANTHROPIC_API_KEY).
+real-LLM integration test, skipped without GEMINI_API_KEY).
 """
 
 from services.agent.orchestrator import SessionStore, run_turn

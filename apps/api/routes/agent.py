@@ -12,7 +12,7 @@ from psycopg import Connection
 from apps.api.db import get_connection
 from apps.api.schemas.agent import ChatRequest, ChatResponse
 from apps.api.schemas.catalog import ProductOut
-from services.agent.llm import AnthropicLLMProvider, LLMProvider
+from services.agent.llm import GeminiLLMProvider, LLMProvider
 from services.agent.orchestrator import SessionStore, run_turn
 
 router = APIRouter(tags=["agent"])
@@ -32,11 +32,11 @@ def _get_db():
 
 def get_llm_provider() -> LLMProvider:
     """Overridden in tests via app.dependency_overrides -- see
-    tests/agent/fakes.py. Constructing AnthropicLLMProvider() here (not at
-    import time) means a missing ANTHROPIC_API_KEY only breaks requests
+    tests/agent/fakes.py. Constructing GeminiLLMProvider() here (not at
+    import time) means a missing GEMINI_API_KEY only breaks requests
     that actually reach this endpoint, never app startup or unrelated
     routes -- same principle as apps/api/db.py's lazy connections."""
-    return AnthropicLLMProvider()
+    return GeminiLLMProvider()
 
 
 def get_session_store() -> SessionStore:
@@ -62,7 +62,7 @@ def chat(
             user_message=request.message,
         )
     except RuntimeError as exc:
-        # e.g. ANTHROPIC_API_KEY not configured -- a real, expected-in-this-
+        # e.g. GEMINI_API_KEY not configured -- a real, expected-in-this-
         # environment failure mode, not a 500-worthy bug.
         raise HTTPException(status_code=503, detail=str(exc))
 

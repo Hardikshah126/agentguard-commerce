@@ -2,10 +2,11 @@
 
 This is the only place in the codebase that drives a multi-turn LLM/tool
 exchange. It depends only on the LLMProvider interface (services/agent/llm.py)
-and the deterministic tool layer (services/agent/tools.py) -- never on
-`anthropic` types directly, and never on anything in services/payments or
-services/checkout (those tools don't exist yet; see docs/implementation-plan.md
-Day 3 scope limits).
+and the deterministic tool layer (services/agent/tools.py) -- never on a
+provider SDK's types directly (currently Gemini's `google.genai`; this file
+did not change when the provider was swapped from Anthropic), and never on
+anything in services/payments or services/checkout (those tools don't exist
+yet; see docs/implementation-plan.md Day 3 scope limits).
 
 Session/conversation state is an in-memory dict, not the `sessions` DB table
 from docs/data-model.md. That table (and the real bearer-token auth model in
@@ -104,10 +105,21 @@ def run_turn(
         # Mirror the assistant turn (including tool_use blocks) verbatim so
         # the next request's history is well-formed -- the SDK expects the
         # raw content blocks back, not just the text we extracted.
+        # provider_metadata is opaque here (see LLMProvider.ToolCall's
+        # docstring) -- this loop doesn't interpret it, only carries it
+        # forward so the provider can replay it on a later turn if it
+        # needs to (Gemini does, for thought_signature; a provider that
+        # doesn't need this leaves it None and the key is simply omitted).
         assistant_content = [
             {"type": "text", "text": response.text}] if response.text else []
         assistant_content += [
-            {"type": "tool_use", "id": call.id, "name": call.name, "input": call.input}
+            {
+                "type": "tool_use",
+                "id": call.id,
+                "name": call.name,
+                "input": call.input,
+                **({"provider_metadata": call.provider_metadata} if call.provider_metadata else {}),
+            }
             for call in response.tool_calls
         ]
         messages.append({"role": "assistant", "content": assistant_content})

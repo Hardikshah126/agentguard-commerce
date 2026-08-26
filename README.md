@@ -67,16 +67,22 @@ npm run dev
 Requires the Postgres container from step 2 to be running (the database
 tests connect to it directly). 73 tests as of Day 3 (72 run without any LLM
 or Razorpay credentials; one real end-to-end agent test skips gracefully
-without `ANTHROPIC_API_KEY` rather than faking success — see
+without `GEMINI_API_KEY` rather than faking success — see
 `tests/api/test_agent_chat.py`).
 
-## AI shopping agent (Day 3)
+## AI shopping agent
 
-`POST /agent/chat` needs a real Anthropic API key to do anything beyond
+The LLM provider is Google Gemini, via the official `google-genai` SDK,
+behind the `LLMProvider` interface in `services/agent/llm.py` (see
+`docs/architecture-decisions.md` for why the provider is abstracted at all —
+swapping it, which this project has already done once, from Anthropic to
+Gemini, should only ever mean writing one new class in that file).
+
+`POST /agent/chat` needs a real Gemini API key to do anything beyond
 returning a 503:
 
-1. Get a key from https://console.anthropic.com/ (Settings > API Keys).
-2. Put it in `.env` as `ANTHROPIC_API_KEY`.
+1. Get a key from https://aistudio.google.com/apikey (Google AI Studio).
+2. Put it in `.env` as `GEMINI_API_KEY`.
 3. Restart the API. Try: `curl -X POST http://127.0.0.1:8000/agent/chat -H "Content-Type: application/json" -d '{"message": "I need running shoes under Rs 5,000 for daily training. I dont want black."}'`
 
 Without a key, the chat UI on the frontend still renders correctly and

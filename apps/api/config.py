@@ -30,8 +30,8 @@ class Settings(BaseSettings):
     # Razorpay keys above -- the LLM has no financial authority and no path
     # to Razorpay, so there is no reason these two credential sets ever need
     # to be visible to the same module.
-    anthropic_api_key: str | None = None
-    anthropic_model: str = "claude-opus-5"
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-3.5-flash"
 
 
 @lru_cache
