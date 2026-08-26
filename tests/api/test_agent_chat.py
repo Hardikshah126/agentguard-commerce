@@ -51,19 +51,48 @@ def test_chat_endpoint_returns_reply_and_real_products(fake_llm_client):
         assert isinstance(product["price_paise"], int)
 
 
-def test_chat_endpoint_preserves_session_across_requests(fake_llm_client):
+def test_chat_endpoint_returns_a_new_session_token_on_first_message(fake_llm_client):
+    client, _fake = fake_llm_client
+    response = client.post("/agent/chat", json={"message": "running shoes"})
+    assert response.status_code == 200
+    assert response.json()["session_token"]  # a new session was created
+
+
+def test_chat_endpoint_preserves_session_across_requests_via_bearer_token(fake_llm_client):
+    """Day 4: continuity is via the Authorization bearer token, not a
+    client-supplied session_id in the body (removed from ChatRequest --
+    AD-09, "client-supplied session_id is never trusted for authorization").
+    """
     client, _fake = fake_llm_client
     r1 = client.post("/agent/chat", json={"message": "running shoes"})
     session_id = r1.json()["session_id"]
+    token = r1.json()["session_token"]
+    assert token
 
     app.dependency_overrides[agent_routes.get_llm_provider] = lambda: FakeLLMProvider(
         [text_response("Sure, following up.")]
     )
-    r2 = client.post("/agent/chat", json={
-        "message": "what about that first one", "session_id": session_id,
-    })
+    r2 = client.post(
+        "/agent/chat",
+        json={"message": "what about that first one"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
     assert r2.status_code == 200
     assert r2.json()["session_id"] == session_id
+    # Reusing a still-valid token must not issue a second one.
+    assert r2.json()["session_token"] is None
+
+
+def test_chat_endpoint_ignores_client_supplied_session_id_in_body(fake_llm_client):
+    """The field was removed from ChatRequest entirely -- FastAPI/Pydantic
+    silently ignores an unknown extra field rather than erroring, and it
+    must have zero effect on which session is used."""
+    client, _fake = fake_llm_client
+    response = client.post("/agent/chat", json={
+        "message": "hello", "session_id": "attacker-supplied-session-id",
+    })
+    assert response.status_code == 200
+    assert response.json()["session_id"] != "attacker-supplied-session-id"
 
 
 def test_chat_endpoint_rejects_empty_message(fake_llm_client):
@@ -153,14 +182,93 @@ def test_real_gemini_preference_refinement_across_turns(db_connection):
     })
     assert r1.status_code == 200
     session_id = r1.json()["session_id"]
-    assert session_id
+    token = r1.json()["session_token"]
+    assert session_id and token
 
-    r2 = client.post("/agent/chat", json={
-        "message": "I don't want black. Show me Nike if you have it.",
-        "session_id": session_id,
-    })
+    r2 = client.post(
+        "/agent/chat",
+        json={"message": "I don't want black. Show me Nike if you have it."},
+        headers={"Authorization": f"Bearer {token}"},
+    )
     assert r2.status_code == 200
     assert r2.json()["session_id"] == session_id
 
     for product in r1.json()["products"] + r2.json()["products"]:
         assert product["id"] in real_product_ids
+
+
+# --- Day 4 literal integration flow ----------------------------------
+# customer session -> chat -> add_to_cart -> get_cart -> deterministic
+# total -> what the frontend receives and renders (ChatResponse.cart).
+# FakeLLMProvider, not the real API -- this proves the wiring, same
+# distinction as every other FakeLLMProvider test in this file/project.
+
+def test_full_flow_session_chat_add_to_cart_get_cart_deterministic_total(db_connection):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id, price_paise FROM products WHERE name = 'Nike Air Run'")
+        product_id, price_paise = cur.fetchone()
+
+    fake = FakeLLMProvider([
+        tool_call_response("add_to_cart", {
+            "product_id": str(product_id), "size": None, "quantity": 2,
+        }),
+        text_response("Added 2 Nike Air Run to your cart."),
+    ])
+    app.dependency_overrides[agent_routes.get_llm_provider] = lambda: fake
+    client = TestClient(app)
+    session_id = None
+    try:
+        # 1. customer session -- implicit, via the first chat call (no
+        #    separate POST /session needed; see apps/api/routes/agent.py).
+        # 2. chat -> add_to_cart
+        response = client.post("/agent/chat", json={"message": "add 2 Nike Air Run to my cart"})
+        assert response.status_code == 200
+        body = response.json()
+        session_id = body["session_id"]
+        token = body["session_token"]
+        assert token
+
+        # 3. get_cart / deterministic total -- what the frontend receives
+        #    to render a cart (apps/web/src/components/CartPanel.tsx).
+        cart = body["cart"]
+        assert cart is not None, "ChatResponse.cart must reflect the cart the tool just built"
+        assert len(cart["items"]) == 1
+        item = cart["items"][0]
+        assert item["product_id"] == str(product_id)
+        assert item["quantity"] == 2
+        assert item["unit_price_paise"] == price_paise == 449_900
+        assert item["line_total_paise"] == price_paise * 2 == 899_800
+        assert cart["total_paise"] == 899_800
+        assert isinstance(cart["total_paise"], int)  # integer paise, never a float
+
+        # Continuing the session (same bearer token) and asking about the
+        # cart again must show the same, still-correct state.
+        app.dependency_overrides[agent_routes.get_llm_provider] = lambda: FakeLLMProvider(
+            [tool_call_response("get_cart", {}), text_response("You have 2 Nike Air Run in your cart.")]
+        )
+        r2 = client.post(
+            "/agent/chat",
+            json={"message": "what's in my cart?"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["session_id"] == session_id
+        assert r2.json()["cart"]["total_paise"] == 899_800
+    finally:
+        app.dependency_overrides.pop(agent_routes.get_llm_provider, None)
+        if session_id:
+            with db_connection.cursor() as cur:
+                cur.execute(
+                    "SELECT customer_id FROM sessions WHERE id = %s", (session_id,)
+                )
+                row = cur.fetchone()
+                customer_id = row[0] if row else None
+                cur.execute(
+                    "DELETE FROM cart_items WHERE cart_id IN "
+                    "(SELECT id FROM carts WHERE session_id = %s)", (session_id,),
+                )
+                cur.execute("DELETE FROM carts WHERE session_id = %s", (session_id,))
+                cur.execute("DELETE FROM sessions WHERE id = %s", (session_id,))
+                if customer_id:
+                    cur.execute("DELETE FROM customers WHERE id = %s", (customer_id,))
+            db_connection.commit()

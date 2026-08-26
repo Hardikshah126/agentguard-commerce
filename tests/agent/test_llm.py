@@ -103,6 +103,7 @@ def test_translate_tools_produces_one_gemini_tool_with_all_declarations():
     declarations = gemini_tools[0].function_declarations
     assert {d.name for d in declarations} == {
         "search_products", "get_product", "recommend_products",
+        "add_to_cart", "remove_from_cart", "get_cart",
     }
     for declaration in declarations:
         # Every real tool schema in this app must survive translation

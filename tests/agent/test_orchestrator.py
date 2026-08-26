@@ -7,8 +7,31 @@ understanding, which needs a real model (see test_agent_chat.py for the
 real-LLM integration test, skipped without GEMINI_API_KEY).
 """
 
+import pytest
+
 from services.agent.orchestrator import SessionStore, run_turn
+from services.session.service import create_session
 from tests.agent.fakes import FakeLLMProvider, text_response, tool_call_response
+
+
+@pytest.fixture
+def real_session_id(db_connection):
+    """Day 4: cart tools need session_id to resolve to a real `sessions`
+    row (carts.session_id is a hard FK) -- the catalog-only tests above
+    don't need this (they ignore session_id entirely), but a cart tool
+    invoked through the orchestrator does."""
+    _, context = create_session(db_connection)
+    yield context.id
+    with db_connection.cursor() as cur:
+        cur.execute(
+            "DELETE FROM cart_items WHERE cart_id IN "
+            "(SELECT id FROM carts WHERE session_id = %s)",
+            (context.id,),
+        )
+        cur.execute("DELETE FROM carts WHERE session_id = %s", (context.id,))
+        cur.execute("DELETE FROM sessions WHERE id = %s", (context.id,))
+        cur.execute("DELETE FROM customers WHERE id = %s", (context.customer_id,))
+    db_connection.commit()
 
 
 def test_single_turn_search_returns_real_products(db_connection):
@@ -163,3 +186,119 @@ def test_session_store_get_or_create_generates_and_reuses_ids():
     unknown_id, history3 = store.get_or_create("nonexistent-session-id")
     assert unknown_id == "nonexistent-session-id"
     assert history3 == []
+
+
+# --- Day 4: cart tools through the orchestrator -----------------------
+
+def test_add_to_cart_through_orchestrator_uses_real_session_and_cart(db_connection, real_session_id):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id FROM products WHERE name = 'Nike Air Run'")
+        (product_id,) = cur.fetchone()
+
+    llm = FakeLLMProvider([
+        tool_call_response("add_to_cart", {
+            "product_id": str(product_id), "size": None, "quantity": 1,
+        }),
+        text_response("Added the Nike Air Run to your cart."),
+    ])
+    store = SessionStore()
+
+    result = run_turn(
+        llm=llm, conn=db_connection, session_store=store,
+        session_id=real_session_id, user_message="add the Nike Air Run",
+    )
+
+    assert result.reply == "Added the Nike Air Run to your cart."
+    assert result.session_id == real_session_id
+
+    with db_connection.cursor() as cur:
+        cur.execute(
+            "SELECT ci.quantity FROM cart_items ci "
+            "JOIN carts c ON c.id = ci.cart_id WHERE c.session_id = %s",
+            (real_session_id,),
+        )
+        (quantity,) = cur.fetchone()
+    assert quantity == 1
+
+
+def test_chat_add_to_cart_then_get_cart_shows_deterministic_total(db_connection, real_session_id):
+    """The literal integration flow: session -> chat -> add_to_cart ->
+    get_cart -> deterministic total, all through the real orchestrator
+    loop and real database, scripted LLM only. Cart state is verified
+    against the database directly (ChatResult.products deliberately never
+    carries cart contents -- see orchestrator.py's surfacing-logic
+    comment; the API layer's ChatResponse.cart field is what carries it to
+    a real client, exercised separately in tests/api/test_agent_chat.py)."""
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id, price_paise FROM products WHERE name = 'Nike Air Run'")
+        product_id, price_paise = cur.fetchone()
+
+    store = SessionStore()
+
+    add_llm = FakeLLMProvider([
+        tool_call_response("add_to_cart", {
+            "product_id": str(product_id), "size": None, "quantity": 2,
+        }),
+        text_response("Added 2 Nike Air Run to your cart."),
+    ])
+    run_turn(llm=add_llm, conn=db_connection, session_store=store,
+             session_id=real_session_id, user_message="add 2 Nike Air Run")
+
+    get_llm = FakeLLMProvider([
+        tool_call_response("get_cart", {}),
+        text_response("Your cart total is Rs 8,998."),
+    ])
+    result = run_turn(llm=get_llm, conn=db_connection, session_store=store,
+                       session_id=real_session_id, user_message="what's my cart total?")
+
+    assert result.reply == "Your cart total is Rs 8,998."
+    # get_cart's result is deliberately excluded from result.products (it's
+    # not a product) -- verify the actual cart state directly instead.
+    with db_connection.cursor() as cur:
+        cur.execute(
+            "SELECT ci.quantity, ci.line_total_paise, c.total_paise "
+            "FROM cart_items ci JOIN carts c ON c.id = ci.cart_id "
+            "WHERE c.session_id = %s",
+            (real_session_id,),
+        )
+        quantity, line_total_paise, cart_total_paise = cur.fetchone()
+    assert quantity == 2
+    assert line_total_paise == price_paise * 2 == 899_800
+    assert cart_total_paise == 899_800
+
+
+def test_cart_tools_do_not_leak_between_different_sessions(db_connection, real_session_id):
+    _, other_context = create_session(db_connection)
+    try:
+        with db_connection.cursor() as cur:
+            cur.execute("SELECT id FROM products WHERE name = 'Nike Air Run'")
+            (product_id,) = cur.fetchone()
+
+        store = SessionStore()
+        llm = FakeLLMProvider([
+            tool_call_response("add_to_cart", {
+                "product_id": str(product_id), "size": None, "quantity": 1,
+            }),
+            text_response("Added."),
+        ])
+        run_turn(llm=llm, conn=db_connection, session_store=store,
+                 session_id=real_session_id, user_message="add nike")
+
+        other_llm = FakeLLMProvider([
+            tool_call_response("get_cart", {}),
+            text_response("Your cart is empty."),
+        ])
+        other_result = run_turn(llm=other_llm, conn=db_connection, session_store=store,
+                                 session_id=other_context.id, user_message="what's in my cart?")
+        assert other_result.products == []
+    finally:
+        with db_connection.cursor() as cur:
+            cur.execute(
+                "DELETE FROM cart_items WHERE cart_id IN "
+                "(SELECT id FROM carts WHERE session_id = %s)",
+                (other_context.id,),
+            )
+            cur.execute("DELETE FROM carts WHERE session_id = %s", (other_context.id,))
+            cur.execute("DELETE FROM sessions WHERE id = %s", (other_context.id,))
+            cur.execute("DELETE FROM customers WHERE id = %s", (other_context.customer_id,))
+        db_connection.commit()

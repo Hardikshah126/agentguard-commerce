@@ -31,3 +31,37 @@ export interface CatalogSearchResponse {
   count: number;
   results: Product[];
 }
+
+/** Mirrors apps/api/schemas/cart.py. */
+export interface CartItem {
+  item_id: string;
+  product_id: string;
+  name: string;
+  brand: string | null;
+  images: string[];
+  variant: Record<string, unknown>;
+  quantity: number;
+  /** Integer paise. Never format directly -- use formatPaiseAsRupees. */
+  unit_price_paise: number;
+  line_total_paise: number;
+  attributes: Record<string, unknown>;
+}
+
+export interface UpsellCandidate {
+  product_id: string;
+  name: string;
+  brand: string | null;
+  price_paise: number;
+  images: string[];
+}
+
+export interface Cart {
+  id: string;
+  status: string;
+  version: number;
+  currency: string;
+  subtotal_paise: number;
+  total_paise: number;
+  items: CartItem[];
+  upsell: UpsellCandidate[];
+}

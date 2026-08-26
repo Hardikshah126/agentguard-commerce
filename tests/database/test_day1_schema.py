@@ -37,9 +37,12 @@ def test_day1_tables_exist(db_connection):
         assert expected in existing, f"missing table: {expected}"
 
 
-def test_day1_tables_do_not_yet_include_later_phase_tables(db_connection):
-    """Guards against scope creep: Day 1 must create exactly the four tables
-    docs/implementation-plan.md scopes to this phase, not the full schema."""
+def test_schema_does_not_yet_include_tables_beyond_day4(db_connection):
+    """Guards against scope creep. Originally asserted Day 1 stopped at
+    exactly its four tables; updated as of Day 4 (which legitimately added
+    sessions/carts/cart_items -- see tests/session/, tests/cart/) to assert
+    the boundary now relevant: Day 5+'s tables (customer_confirmations
+    onward) must not exist yet."""
     rows = db_connection.execute(
         """
         SELECT table_name FROM information_schema.tables
@@ -48,8 +51,8 @@ def test_day1_tables_do_not_yet_include_later_phase_tables(db_connection):
     ).fetchall()
     existing = {row[0] for row in rows}
     not_yet_expected = {
-        "sessions", "carts", "cart_items", "customer_confirmations",
-        "orders", "agent_actions", "policies", "guard_decisions", "audit_logs",
+        "customer_confirmations", "orders", "agent_actions", "policies",
+        "guard_decisions", "audit_logs",
     }
     leaked = existing & not_yet_expected
     assert not leaked, f"tables that belong to a later phase already exist: {leaked}"

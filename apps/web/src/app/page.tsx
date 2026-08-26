@@ -75,7 +75,7 @@ export default async function Home({
       <header>
         <h1 className="text-2xl font-semibold">UrbanKicks</h1>
         <p className="text-sm text-neutral-500">
-          AgentGuard Commerce. Cart and checkout arrive in later phases.
+          AgentGuard Commerce. Checkout arrives in a later phase.
         </p>
       </header>
 

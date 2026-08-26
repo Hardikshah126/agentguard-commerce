@@ -1,26 +1,38 @@
 """The agent's tool surface: schemas, argument validation, and execution.
 
-Three tools only, per docs/implementation-plan.md Day 3: search_products,
-get_product, recommend_products. Every schema is deliberately narrow --
-none of them accept a price, amount, stock value, currency override, or any
-field that could let the model assert a fact instead of look one up. This
-is the mechanism behind docs/architecture.md section 4 ("no tool the agent
-can call accepts a price, discount, or authoritative amount argument") and
-PRD rule #2 ("never invent prices") -- enforced by what the schema will
-even accept, not by asking the model nicely in a system prompt.
+Six tools: search_products, get_product, recommend_products (Day 3, read-
+only, catalog-backed) plus add_to_cart, remove_from_cart, get_cart (Day 4,
+cart-backed). Every schema is deliberately narrow -- none of them accept a
+price, amount, stock value, currency override, or any field that could let
+the model assert a fact instead of look one up. This is the mechanism
+behind docs/architecture.md section 4 ("no tool the agent can call accepts
+a price, discount, or authoritative amount argument") and PRD rule #2
+("never invent prices") -- enforced by what the schema will even accept,
+not by asking the model nicely in a system prompt. The cart tools extend
+that exact discipline; see add_to_cart's schema below -- there is no price/
+total/currency field to even attempt to populate.
 
 Two independent layers keep this narrow, on purpose:
   1. `strict: true` + `additionalProperties: false` on every tool schema
      constrains what the MODEL can produce.
   2. The Pydantic models below re-validate the parsed tool-call arguments
-     before anything touches the catalog -- independent of trusting the
-     API's strict-mode guarantee, and the one place PRD's "requirements
+     before anything touches the catalog or cart -- independent of trusting
+     the API's strict-mode guarantee, and the one place PRD's "requirements
      must be validated before being passed to catalog tools" is enforced
      in code, not by convention.
 
-Every execute_* function only ever calls services/catalog/search.py's
-read-only functions. Nothing here writes to `products`, and nothing here
-imports anything from services/payments or the Razorpay client.
+The catalog tools only ever call services/catalog/search.py's read-only
+functions. The cart tools only ever call services/cart/service.py, which
+enforces cart ownership against the authenticated session itself (see that
+module's docstring) -- there is no cart_id or session_id argument on any
+cart tool schema for the model to supply or forge; the session comes from
+server-side auth state (execute_tool's session_id parameter), never from
+model-controlled input. Nothing here writes to `products`, and nothing
+here imports anything from services/payments or the Razorpay client.
+
+Still explicitly NOT here, per docs/implementation-plan.md's Day 4 scope:
+checkout, confirm_purchase, request_payment, any Razorpay or AgentGuard
+tool.
 """
 
 import uuid
@@ -28,6 +40,7 @@ import uuid
 import psycopg
 from pydantic import BaseModel
 
+from services.cart import service as cart_service
 from services.catalog import search as catalog_search
 
 TOOLS: list[dict] = [
@@ -132,6 +145,72 @@ TOOLS: list[dict] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "add_to_cart",
+        "description": (
+            "Add a product to the customer's cart. Only call this after "
+            "the customer has explicitly asked to add a specific product. "
+            "Price and total are always resolved server-side from the "
+            "catalog -- there is no field here for a price, so never try "
+            "to state one when calling this tool."
+        ),
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "product_id": {
+                    "type": "string",
+                    "description": "Exact product UUID from a previous search/recommend/get_product result",
+                },
+                "size": {
+                    "type": ["string", "null"],
+                    "description": "Selected size, if the customer specified one",
+                },
+                "quantity": {
+                    "type": ["integer", "null"],
+                    "description": "How many to add (default 1)",
+                },
+            },
+            "required": ["product_id", "size", "quantity"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "remove_from_cart",
+        "description": (
+            "Remove one line item from the customer's cart. Use the "
+            "item_id from a prior get_cart or add_to_cart result -- never "
+            "guess or invent one."
+        ),
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "item_id": {
+                    "type": "string",
+                    "description": "Cart item id from a prior get_cart/add_to_cart result",
+                },
+            },
+            "required": ["item_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_cart",
+        "description": (
+            "Get the customer's current cart: items, quantities, prices, "
+            "and total, all authoritative from the database. Call this "
+            "whenever you need to know what's in the cart or its total --  "
+            "never state cart contents or a total from memory."
+        ),
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 TOOL_NAMES = {tool["name"] for tool in TOOLS}
@@ -159,6 +238,20 @@ class RecommendProductsArgs(BaseModel):
     excluded_color: str | None = None
     use_case: str | None = None
     limit: int | None = None
+
+
+class AddToCartArgs(BaseModel):
+    product_id: str
+    size: str | None = None
+    quantity: int | None = None
+
+
+class RemoveFromCartArgs(BaseModel):
+    item_id: str
+
+
+class GetCartArgs(BaseModel):
+    pass
 
 
 def _rupees_to_paise(rupees: float | None) -> int | None:
@@ -191,7 +284,9 @@ def _product_to_tool_result(row: dict) -> dict:
     }
 
 
-def execute_search_products(conn: psycopg.Connection, raw_args: dict) -> dict:
+def execute_search_products(
+    conn: psycopg.Connection, raw_args: dict, session_id: str | None = None
+) -> dict:
     args = SearchProductsArgs.model_validate(raw_args)
     rows = catalog_search.search_products(
         conn,
@@ -207,7 +302,9 @@ def execute_search_products(conn: psycopg.Connection, raw_args: dict) -> dict:
     return {"count": len(products), "products": products}
 
 
-def execute_get_product(conn: psycopg.Connection, raw_args: dict) -> dict:
+def execute_get_product(
+    conn: psycopg.Connection, raw_args: dict, session_id: str | None = None
+) -> dict:
     args = GetProductArgs.model_validate(raw_args)
 
     try:
@@ -222,7 +319,9 @@ def execute_get_product(conn: psycopg.Connection, raw_args: dict) -> dict:
     return _product_to_tool_result(row)
 
 
-def execute_recommend_products(conn: psycopg.Connection, raw_args: dict) -> dict:
+def execute_recommend_products(
+    conn: psycopg.Connection, raw_args: dict, session_id: str | None = None
+) -> dict:
     args = RecommendProductsArgs.model_validate(raw_args)
     limit = args.limit if args.limit and args.limit > 0 else 5
 
@@ -244,22 +343,91 @@ def execute_recommend_products(conn: psycopg.Connection, raw_args: dict) -> dict
     return {"count": len(products), "products": products}
 
 
+def _require_session(session_id: str | None) -> str:
+    """Every cart tool needs a real, server-resolved session -- never
+    optional, unlike the catalog tools' session_id parameter. If this ever
+    fires, it means execute_tool was called without session_id, which is a
+    caller bug (services/agent/orchestrator.py must always resolve a real
+    session before invoking a cart tool), not a model-triggerable error."""
+    if not session_id:
+        raise RuntimeError("cart tools require an authenticated session")
+    return session_id
+
+
+def execute_add_to_cart(
+    conn: psycopg.Connection, raw_args: dict, session_id: str | None = None
+) -> dict:
+    session_id = _require_session(session_id)
+    args = AddToCartArgs.model_validate(raw_args)
+
+    try:
+        uuid.UUID(args.product_id)
+    except ValueError:
+        return {"error": f"'{args.product_id}' is not a valid product id"}
+
+    cart = cart_service.create_cart(conn, session_id)
+    variant = {"size": args.size} if args.size else None
+    return cart_service.add_item(
+        conn,
+        cart_id=cart["id"],
+        session_id=session_id,
+        product_id=args.product_id,
+        variant=variant,
+        quantity=args.quantity,
+    )
+
+
+def execute_remove_from_cart(
+    conn: psycopg.Connection, raw_args: dict, session_id: str | None = None
+) -> dict:
+    session_id = _require_session(session_id)
+    args = RemoveFromCartArgs.model_validate(raw_args)
+
+    cart = cart_service.create_cart(conn, session_id)
+    return cart_service.remove_item(
+        conn, cart_id=cart["id"], session_id=session_id, item_id=args.item_id,
+    )
+
+
+def execute_get_cart(
+    conn: psycopg.Connection, raw_args: dict, session_id: str | None = None
+) -> dict:
+    session_id = _require_session(session_id)
+    GetCartArgs.model_validate(raw_args)
+
+    cart = cart_service.create_cart(conn, session_id)
+    return cart_service.get_cart(conn, cart["id"], session_id)
+
+
 _DISPATCH = {
     "search_products": execute_search_products,
     "get_product": execute_get_product,
     "recommend_products": execute_recommend_products,
+    "add_to_cart": execute_add_to_cart,
+    "remove_from_cart": execute_remove_from_cart,
+    "get_cart": execute_get_cart,
 }
 
 
-def execute_tool(name: str, raw_args: dict, conn: psycopg.Connection) -> dict:
+def execute_tool(
+    name: str, raw_args: dict, conn: psycopg.Connection, session_id: str | None = None
+) -> dict:
     """Single dispatch point. Raises ValueError for any tool name outside
     TOOL_NAMES -- there is no path from here to any tool this module
-    doesn't define (no add_to_cart, no checkout, no payment tool exists to
-    even accidentally dispatch to)."""
+    doesn't define (no checkout, no payment tool exists to even
+    accidentally dispatch to).
+
+    `session_id` is supplied by the caller (services/agent/orchestrator.py,
+    itself sourced from apps/api/routes/agent.py's auth resolution) --
+    never by the model. The three catalog tools ignore it entirely; the
+    three cart tools require it to resolve "the current session's cart",
+    which is the only cart any cart tool can ever act on -- there is no
+    argument on any cart tool schema through which a cart_id or
+    session_id could be supplied instead."""
     handler = _DISPATCH.get(name)
     if handler is None:
         raise ValueError(f"Unknown tool: {name}")
     try:
-        return handler(conn, raw_args)
+        return handler(conn, raw_args, session_id)
     except Exception as exc:  # noqa: BLE001 -- surfaced as a tool error, not a crash
         return {"error": f"{type(exc).__name__}: {exc}"}

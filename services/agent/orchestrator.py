@@ -8,16 +8,20 @@ did not change when the provider was swapped from Anthropic), and never on
 anything in services/payments or services/checkout (those tools don't exist
 yet; see docs/implementation-plan.md Day 3 scope limits).
 
-Session/conversation state is an in-memory dict, not the `sessions` DB table
-from docs/data-model.md. That table (and the real bearer-token auth model in
-docs/security.md section 2) is deliberately deferred: it exists to protect
-cart/checkout ownership, and there is no cart yet for it to protect. Building
-it now would be unused infrastructure. This is a conscious simplification,
-not an oversight -- and a real limitation worth stating plainly: history is
-lost on process restart, and nothing here is safe for multiple backend
-processes/workers to share. Both are fine for a single-process Day 3 demo
-and must be revisited (persisted sessions, real ownership checks) once
-checkout gives session identity something to actually protect.
+Session/conversation HISTORY is still an in-memory dict (SessionStore below)
+-- that part is unchanged from Day 3 and remains a real, stated limitation:
+history is lost on process restart, and nothing here is safe for multiple
+backend processes/workers to share. What DID change in Day 4: `session_id`
+is no longer an arbitrary client-supplied or auto-generated key. It is now
+always a real row in the `sessions` DB table (docs/data-model.md), resolved
+or created by apps/api/routes/agent.py via apps/api/auth.py's
+`resolve_or_create_session` before run_turn is ever called -- because cart
+tools (add_to_cart/remove_from_cart/get_cart) need a real, ownership-capable
+session to attach a cart to, and this module's own SessionStore key is
+simply reused as that same id, rather than inventing a second parallel
+session concept. This module itself still doesn't do any DB-session
+resolution or auth -- it only receives an already-resolved session_id and
+threads it into execute_tool so the cart tools know whose cart to act on.
 """
 
 import json
@@ -31,9 +35,10 @@ from services.agent.tools import TOOLS, execute_tool
 
 SYSTEM_PROMPT = """You are the AI commerce agent for UrbanKicks, a running-gear merchant.
 
-Your job is to help customers discover products, understand their options,
-and refine their preferences through conversation. You do this using the
-search_products, get_product, and recommend_products tools.
+Your job is to help customers discover products, build a cart, and refine
+their preferences through conversation. You do this using the
+search_products, get_product, recommend_products, add_to_cart,
+remove_from_cart, and get_cart tools.
 
 Rules:
 1. Use tool results for every product fact you state -- name, brand, price,
@@ -41,14 +46,22 @@ Rules:
 2. If nothing in your tool results matches what the customer asked for, say
    so plainly. Do not make up a product to fill the gap.
 3. Prices you say to the customer must be exactly what a tool result gave
-   you (price_rupees) -- never compute or guess a price yourself.
+   you (price_rupees for products, unit_price_paise/total_paise for cart
+   contents) -- never compute or guess a price yourself.
 4. When a customer states or changes a preference (color, brand, budget,
    use case), call search_products or recommend_products again with the
    updated requirements rather than filtering products yourself from memory.
-5. You cannot add anything to a cart, check out, or take any payment action
-   -- those tools do not exist yet. If a customer wants to buy something,
-   tell them checkout is coming soon; do not pretend to complete a purchase.
-6. Keep responses conversational and concise. Mention 2-4 products at a
+5. Only call add_to_cart after the customer has clearly asked for a specific
+   product to be added -- never add something they only asked about.
+6. After a successful add_to_cart, check the result's "upsell" field. If it
+   has entries, offer ONE of them by name and price in your own words (e.g.
+   "Performance socks would go well with that -- want to add them?"). Only
+   ever mention a product that actually appears in that "upsell" field --
+   never invent a complementary product yourself.
+7. You cannot check out or take any payment action -- those tools do not
+   exist yet. If a customer wants to complete a purchase, tell them
+   checkout is coming soon; do not pretend to complete one.
+8. Keep responses conversational and concise. Mention 2-4 products at a
    time, not an exhaustive dump of every search result.
 """
 
@@ -126,11 +139,20 @@ def run_turn(
 
         tool_results = []
         for call in response.tool_calls:
-            result = execute_tool(call.name, call.input, conn)
+            result = execute_tool(call.name, call.input, conn, session_id=resolved_session_id)
 
             for product in result.get("products", []):
                 surfaced_products[product["id"]] = product
-            if "id" in result and "error" not in result:
+            # "id" + "price_paise" at the top level is get_product's
+            # single-product shape specifically. A cart result (from
+            # add_to_cart/remove_from_cart/get_cart) also has a top-level
+            # "id" (the cart's own id) but no "price_paise" -- it must NOT
+            # be treated as a product here, or ProductOut.model_validate()
+            # in apps/api/routes/agent.py would fail on a cart dict. Cart
+            # state reaches the client via ChatResponse.cart instead (that
+            # route re-fetches it after run_turn, from the same DB write
+            # this tool call just made).
+            if "id" in result and "price_paise" in result and "error" not in result:
                 surfaced_products[result["id"]] = result
 
             tool_results.append({

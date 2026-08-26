@@ -11,23 +11,60 @@ import pytest
 from services.agent.tools import (
     TOOL_NAMES,
     TOOLS,
+    execute_add_to_cart,
+    execute_get_cart,
     execute_get_product,
     execute_recommend_products,
+    execute_remove_from_cart,
     execute_search_products,
     execute_tool,
 )
+from services.session.service import create_session
+
+
+@pytest.fixture
+def cart_session_id(db_connection):
+    """A real session -- cart tools require one; carts.session_id is a
+    hard FK. Cleaned up explicitly since services/cart/service.py commits
+    internally (see tests/cart/conftest.py for the same pattern)."""
+    _, context = create_session(db_connection)
+    yield context.id
+    with db_connection.cursor() as cur:
+        cur.execute(
+            "DELETE FROM cart_items WHERE cart_id IN "
+            "(SELECT id FROM carts WHERE session_id = %s)",
+            (context.id,),
+        )
+        cur.execute("DELETE FROM carts WHERE session_id = %s", (context.id,))
+        cur.execute("DELETE FROM sessions WHERE id = %s", (context.id,))
+        cur.execute("DELETE FROM customers WHERE id = %s", (context.customer_id,))
+    db_connection.commit()
 
 FORBIDDEN_PROPERTY_NAMES = {
-    "price", "price_paise", "unit_price", "amount", "amount_paise",
-    "stock", "currency", "cost", "discount", "payment", "razorpay_key",
-    "razorpay_key_id", "razorpay_key_secret", "api_key", "secret",
+    "price", "price_paise", "unit_price", "unit_price_paise", "amount",
+    "amount_paise", "total", "total_paise", "stock", "currency", "cost",
+    "discount", "payment", "razorpay_key", "razorpay_key_id",
+    "razorpay_key_secret", "api_key", "secret", "cart_id", "session_id",
 }
 
 
 # --- Schema safety: what the model is even allowed to send ---------------
 
-def test_only_three_tools_are_defined():
-    assert TOOL_NAMES == {"search_products", "get_product", "recommend_products"}
+def test_exactly_the_expected_six_tools_are_defined():
+    assert TOOL_NAMES == {
+        "search_products", "get_product", "recommend_products",
+        "add_to_cart", "remove_from_cart", "get_cart",
+    }
+
+
+def test_no_checkout_or_payment_tool_exists():
+    """Day 4 scope rule, checked structurally: checkout/confirm_purchase/
+    request_payment/AgentGuard/Razorpay tools must not exist yet."""
+    forbidden_tool_names = {
+        "checkout", "confirm_purchase", "request_payment", "create_checkout",
+        "pay", "process_payment", "agentguard_evaluate",
+    }
+    assert not (TOOL_NAMES & forbidden_tool_names)
 
 
 @pytest.mark.parametrize("tool", TOOLS, ids=lambda t: t["name"])
@@ -50,12 +87,15 @@ def test_get_product_schema_accepts_only_a_product_id():
     assert set(get_product_tool["input_schema"]["properties"].keys()) == {"product_id"}
 
 
-def test_agent_module_has_no_code_path_to_razorpay():
-    """Grep-based: services/agent must have no actual import of the
-    Razorpay SDK, the payments module, or a Razorpay credential field --
-    not just "doesn't call it today." This checks concrete code patterns,
-    not prose: several docstrings in this package legitimately explain the
-    boundary by naming "Razorpay", which is fine and expected."""
+@pytest.mark.parametrize("service_dir", ["agent", "cart"])
+def test_module_has_no_code_path_to_razorpay(service_dir):
+    """Grep-based: services/agent AND services/cart (Day 4's new
+    financially-adjacent surface -- the AI tools now reach real cart
+    writes) must have no actual import of the Razorpay SDK, the payments
+    module, or a Razorpay credential field -- not just "doesn't call it
+    today." This checks concrete code patterns, not prose: several
+    docstrings in these packages legitimately explain the boundary by
+    naming "Razorpay", which is fine and expected."""
     import pathlib
 
     forbidden_code_patterns = [
@@ -67,8 +107,8 @@ def test_agent_module_has_no_code_path_to_razorpay():
         "razorpay.Client",
     ]
 
-    agent_dir = pathlib.Path(__file__).resolve().parents[2] / "services" / "agent"
-    for path in agent_dir.glob("*.py"):
+    target_dir = pathlib.Path(__file__).resolve().parents[2] / "services" / service_dir
+    for path in target_dir.glob("*.py"):
         content = path.read_text(encoding="utf-8")
         for pattern in forbidden_code_patterns:
             assert pattern not in content, f"{path} contains forbidden pattern: {pattern}"
@@ -212,4 +252,153 @@ def test_execute_tool_returns_error_not_crash_on_invalid_argument_types():
 
 def test_execute_tool_rejects_unknown_tool_name(db_connection):
     with pytest.raises(ValueError):
-        execute_tool("add_to_cart", {"product_id": "x"}, db_connection)
+        execute_tool("request_payment", {"product_id": "x"}, db_connection)
+
+
+# --- Cart tools: real, authoritative, session-scoped ----------------------
+
+def test_add_to_cart_tool_resolves_real_price_and_returns_real_cart(db_connection, cart_session_id):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id, price_paise FROM products WHERE name = 'Nike Air Run'")
+        product_id, real_price = cur.fetchone()
+
+    result = execute_add_to_cart(
+        db_connection, {"product_id": str(product_id), "size": None, "quantity": 2}, cart_session_id,
+    )
+
+    assert "error" not in result
+    item = result["items"][0]
+    assert item["unit_price_paise"] == real_price == 449_900
+    assert item["quantity"] == 2
+    assert result["total_paise"] == real_price * 2
+
+
+def test_add_to_cart_tool_surfaces_upsell_matching_prd_example(db_connection, cart_session_id):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id FROM products WHERE name = 'Nike Air Run'")
+        (product_id,) = cur.fetchone()
+
+    result = execute_add_to_cart(
+        db_connection, {"product_id": str(product_id), "size": None, "quantity": 1}, cart_session_id,
+    )
+
+    assert any(u["name"] == "Performance Socks" for u in result["upsell"])
+
+
+def test_get_cart_tool_reflects_add_to_cart_tool(db_connection, cart_session_id):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id FROM products WHERE name = 'Nike Air Run'")
+        (product_id,) = cur.fetchone()
+
+    execute_add_to_cart(
+        db_connection, {"product_id": str(product_id), "size": None, "quantity": 1}, cart_session_id,
+    )
+    result = execute_get_cart(db_connection, {}, cart_session_id)
+
+    assert len(result["items"]) == 1
+    assert result["items"][0]["product_id"] == str(product_id)
+
+
+def test_remove_from_cart_tool_removes_the_item(db_connection, cart_session_id):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id FROM products WHERE name = 'Nike Air Run'")
+        (product_id,) = cur.fetchone()
+
+    added = execute_add_to_cart(
+        db_connection, {"product_id": str(product_id), "size": None, "quantity": 1}, cart_session_id,
+    )
+    item_id = added["items"][0]["item_id"]
+
+    result = execute_remove_from_cart(db_connection, {"item_id": item_id}, cart_session_id)
+    assert result["items"] == []
+
+
+def test_add_to_cart_tool_cannot_be_tricked_into_inventing_a_product(db_connection, cart_session_id):
+    # Through execute_tool (not the bare execute_add_to_cart), matching the
+    # real path the model exercises: individual execute_* functions may
+    # raise on validation failures (services/cart/service.py's exception
+    # types), and it's execute_tool's outer wrapper that turns those into
+    # a graceful {"error": ...} the model actually sees -- see
+    # execute_tool's docstring.
+    fabricated_id = str(uuid.uuid4())
+    result = execute_tool(
+        "add_to_cart", {"product_id": fabricated_id, "size": None, "quantity": 1},
+        db_connection, cart_session_id,
+    )
+    assert "error" in result
+    assert "items" not in result
+
+
+def test_add_to_cart_tool_rejects_malformed_product_id_without_crashing(db_connection, cart_session_id):
+    result = execute_add_to_cart(
+        db_connection, {"product_id": "not-a-uuid", "size": None, "quantity": 1}, cart_session_id,
+    )
+    assert "error" in result
+
+
+def test_add_to_cart_tool_rejects_zero_quantity_without_crashing(db_connection, cart_session_id):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id FROM products WHERE name = 'Nike Air Run'")
+        (product_id,) = cur.fetchone()
+    result = execute_tool(
+        "add_to_cart", {"product_id": str(product_id), "size": None, "quantity": 0},
+        db_connection, cart_session_id,
+    )
+    assert "error" in result
+
+
+def test_cart_tools_require_a_session_and_fail_safely_without_one(db_connection):
+    # session_id=None (e.g. a caller bug) must come back as a graceful
+    # tool error, never a crash and never "pick some cart".
+    result = execute_tool("get_cart", {}, db_connection, None)
+    assert "error" in result
+
+
+def test_cart_tool_execution_never_modifies_product_price_or_stock(db_connection, cart_session_id):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id FROM products WHERE name = 'Nike Air Run'")
+        (product_id,) = cur.fetchone()
+        cur.execute("SELECT count(*), sum(price_paise), sum(stock) FROM products")
+        before = cur.fetchone()
+
+    added = execute_add_to_cart(
+        db_connection, {"product_id": str(product_id), "size": None, "quantity": 1}, cart_session_id,
+    )
+    execute_get_cart(db_connection, {}, cart_session_id)
+    execute_remove_from_cart(db_connection, {"item_id": added["items"][0]["item_id"]}, cart_session_id)
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT count(*), sum(price_paise), sum(stock) FROM products")
+        after = cur.fetchone()
+    assert before == after
+
+
+def test_cart_tools_cannot_reach_a_different_sessions_cart(db_connection, cart_session_id):
+    """A model cannot supply a cart_id/session_id (no such field on any
+    cart tool schema -- see test_no_tool_schema_accepts_a_price_amount_or_credential_field),
+    so the only way this could fail is if execute_tool's session_id
+    threading were broken. Simulates a second, unrelated session and
+    confirms the two carts never see each other's items."""
+    _, other_context = create_session(db_connection)
+    try:
+        with db_connection.cursor() as cur:
+            cur.execute("SELECT id FROM products WHERE name = 'Nike Air Run'")
+            (product_id,) = cur.fetchone()
+
+        execute_add_to_cart(
+            db_connection, {"product_id": str(product_id), "size": None, "quantity": 1},
+            cart_session_id,
+        )
+        other_cart = execute_get_cart(db_connection, {}, other_context.id)
+        assert other_cart["items"] == []
+    finally:
+        with db_connection.cursor() as cur:
+            cur.execute(
+                "DELETE FROM cart_items WHERE cart_id IN "
+                "(SELECT id FROM carts WHERE session_id = %s)",
+                (other_context.id,),
+            )
+            cur.execute("DELETE FROM carts WHERE session_id = %s", (other_context.id,))
+            cur.execute("DELETE FROM sessions WHERE id = %s", (other_context.id,))
+            cur.execute("DELETE FROM customers WHERE id = %s", (other_context.customer_id,))
+        db_connection.commit()

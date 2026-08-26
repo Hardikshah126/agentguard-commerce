@@ -1,24 +1,35 @@
 """POST /agent/chat -- the conversational shopping endpoint.
 
-Public/unauthenticated for Day 3, same as the catalog endpoints (no cart or
-payment action reachable through this route, so there is nothing yet that
-needs the ownership checks docs/security.md section 2 describes for cart/
-checkout -- see the deferral note in services/agent/orchestrator.py).
+Day 4 change: this endpoint now resolves (or transparently creates) a real
+DB-backed session via apps/api/auth.py's `resolve_or_create_session` before
+running a turn, instead of trusting a client-supplied session_id (removed
+from ChatRequest -- see apps/api/schemas/agent.py). This is what lets
+add_to_cart/remove_from_cart/get_cart know whose cart to act on. The token
+is optional on the request (chat still works with zero setup, exactly like
+Day 3 -- a session is silently created on the first message) but the
+*response* always carries whatever's needed to continue: `session_token`
+when a new session was created, `cart` whenever a cart exists for this
+session after the turn.
 """
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from psycopg import Connection
 
+from apps.api.auth import resolve_or_create_session
 from apps.api.db import get_connection
 from apps.api.schemas.agent import ChatRequest, ChatResponse
+from apps.api.schemas.cart import CartOut
 from apps.api.schemas.catalog import ProductOut
 from services.agent.llm import GeminiLLMProvider, LLMProvider
 from services.agent.orchestrator import SessionStore, run_turn
+from services.cart import service as cart_service
+from services.session.service import SessionContext
 
 router = APIRouter(tags=["agent"])
 
-# One in-memory store for the process's lifetime -- see orchestrator.py's
-# module docstring for why this isn't the DB-backed sessions table (yet).
+# One in-memory store for the process's lifetime -- conversation HISTORY
+# only. Session IDENTITY/ownership is the real `sessions` DB table as of
+# Day 4 -- see orchestrator.py's module docstring.
 _session_store = SessionStore()
 
 
@@ -46,6 +57,7 @@ def get_session_store() -> SessionStore:
 @router.post("/agent/chat", response_model=ChatResponse)
 def chat(
     request: ChatRequest,
+    authorization: str | None = Header(default=None),
     conn: Connection = Depends(_get_db),
     llm: LLMProvider = Depends(get_llm_provider),
     session_store: SessionStore = Depends(get_session_store),
@@ -53,12 +65,16 @@ def chat(
     if not request.message.strip():
         raise HTTPException(status_code=422, detail="message must not be empty")
 
+    session: SessionContext
+    new_token: str | None
+    session, new_token = resolve_or_create_session(authorization, conn)
+
     try:
         result = run_turn(
             llm=llm,
             conn=conn,
             session_store=session_store,
-            session_id=request.session_id,
+            session_id=session.id,
             user_message=request.message,
         )
     except RuntimeError as exc:
@@ -66,8 +82,23 @@ def chat(
         # environment failure mode, not a 500-worthy bug.
         raise HTTPException(status_code=503, detail=str(exc))
 
+    cart_out = None
+    try:
+        cart = cart_service.get_active_cart(conn, session.id)
+        # get_active_cart (not create_cart): a plain "hello" with no cart
+        # tool involved must not silently spawn an empty cart row.
+        if cart is not None:
+            cart_out = CartOut.model_validate(cart)
+    except Exception:
+        # Cart display is a convenience on top of chat, not chat's job --
+        # a cart-layer failure here must never take down an otherwise-
+        # successful chat response.
+        cart_out = None
+
     return ChatResponse(
         session_id=result.session_id,
+        session_token=new_token,
         reply=result.reply,
         products=[ProductOut.model_validate(p) for p in result.products],
+        cart=cart_out,
     )
