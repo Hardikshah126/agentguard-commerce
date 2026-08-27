@@ -12,7 +12,10 @@ when a new session was created, `cart` whenever a cart exists for this
 session after the turn.
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, Header, HTTPException
+from google.genai.errors import APIError
 from psycopg import Connection
 
 from apps.api.auth import resolve_or_create_session
@@ -24,6 +27,8 @@ from services.agent.llm import GeminiLLMProvider, LLMProvider
 from services.agent.orchestrator import SessionStore, run_turn
 from services.cart import service as cart_service
 from services.session.service import SessionContext
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["agent"])
 
@@ -81,6 +86,21 @@ def chat(
         # e.g. GEMINI_API_KEY not configured -- a real, expected-in-this-
         # environment failure mode, not a 500-worthy bug.
         raise HTTPException(status_code=503, detail=str(exc))
+    except APIError as exc:
+        # The LLM provider call itself failed (rate limit, deprecated/
+        # unavailable model, transient outage, etc.) -- a real,
+        # expected-in-production failure of a third-party dependency, not
+        # an application bug. Log the real exception server-side for
+        # debugging; the client only ever gets a fixed, safe message --
+        # exc's own message/response body can contain provider-internal
+        # detail (model names, request ids) that has no reason to reach a
+        # customer, per docs/security.md's "no internal detail to the
+        # client" discipline applied to the LLM boundary, not just Razorpay.
+        logger.error("LLM provider call failed: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail="The shopping assistant is temporarily unavailable. Please try again shortly.",
+        )
 
     cart_out = None
     try:

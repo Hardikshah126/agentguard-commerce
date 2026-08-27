@@ -24,6 +24,24 @@ class FakeLLMProvider(LLMProvider):
         return self._script.pop(0)
 
 
+class FailingLLMProvider(LLMProvider):
+    """Simulates a live provider-side failure (rate limit, deprecated
+    model, transient outage) rather than a scripted response -- used to
+    test apps/api/routes/agent.py's handling of a real
+    google.genai.errors.APIError surfacing from create_message, as
+    reproduced against the live Gemini API when gemini-2.5-flash returned
+    a 404 "no longer available to new users" (Day 4 audit finding B1).
+    Raises the exact exception instance given, so a test can assert on
+    the specific provider error shape (e.g. ClientError) it's guarding
+    against."""
+
+    def __init__(self, exc: Exception):
+        self._exc = exc
+
+    def create_message(self, *, system: str, messages: list[dict], tools: list[dict]) -> LLMResponse:
+        raise self._exc
+
+
 def text_response(text: str) -> LLMResponse:
     return LLMResponse(text=text, tool_calls=[], stop_reason="end_turn")
 

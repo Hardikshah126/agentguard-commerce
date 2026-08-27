@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from apps.api.main import app
 from apps.api.routes import agent as agent_routes
-from tests.agent.fakes import FakeLLMProvider, text_response, tool_call_response
+from tests.agent.fakes import FailingLLMProvider, FakeLLMProvider, text_response, tool_call_response
 
 
 @pytest.fixture
@@ -117,6 +117,65 @@ def test_chat_endpoint_returns_503_when_gemini_key_not_configured(monkeypatch):
     client = TestClient(app)
     response = client.post("/agent/chat", json={"message": "hello"})
     assert response.status_code == 503
+
+
+# --- Day 4 audit fix B1: graceful handling of a live LLM provider failure -
+#
+# Reproduced live against the real Gemini API (Day 4 audit): a deprecated/
+# unavailable model returns google.genai.errors.ClientError, which is not a
+# RuntimeError, so it previously reached FastAPI's default handler as an
+# unhandled 500 -- exposing a raw traceback instead of a safe error.
+
+def test_chat_endpoint_returns_503_on_llm_provider_client_error():
+    """google.genai.errors.ClientError (e.g. the real 404 'model no longer
+    available to new users' this was reproduced with) must become a clean
+    503, not an unhandled 500."""
+    from google.genai.errors import ClientError
+
+    exc = ClientError(
+        404,
+        {"error": {"code": 404, "message": (
+            "This model models/gemini-2.5-flash is no longer available to "
+            "new users. Please update your code to use "
+            "models/gemini-3.6-flash for the latest features and improvements."
+        ), "status": "NOT_FOUND"}},
+    )
+    app.dependency_overrides[agent_routes.get_llm_provider] = lambda: FailingLLMProvider(exc)
+    try:
+        client = TestClient(app)
+        response = client.post("/agent/chat", json={"message": "hello"})
+    finally:
+        app.dependency_overrides.pop(agent_routes.get_llm_provider, None)
+
+    assert response.status_code == 503
+    body = response.json()
+    # Safe, fixed message only -- never the provider's own error text.
+    assert body["detail"] == (
+        "The shopping assistant is temporarily unavailable. Please try again shortly."
+    )
+    body_text = response.text.lower()
+    for leaked in ("gemini-2.5-flash", "gemini-3.6-flash", "not_found", "traceback", "clienterror"):
+        assert leaked not in body_text, f"response leaked internal detail: {leaked!r}"
+
+
+def test_chat_endpoint_returns_503_on_llm_provider_server_error():
+    """google.genai.errors.ServerError (the 5xx sibling of ClientError,
+    e.g. a transient provider outage) must be handled the same way."""
+    from google.genai.errors import ServerError
+
+    exc = ServerError(503, {"error": {"code": 503, "message": "backend unavailable", "status": "UNAVAILABLE"}})
+    app.dependency_overrides[agent_routes.get_llm_provider] = lambda: FailingLLMProvider(exc)
+    try:
+        client = TestClient(app)
+        response = client.post("/agent/chat", json={"message": "hello"})
+    finally:
+        app.dependency_overrides.pop(agent_routes.get_llm_provider, None)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == (
+        "The shopping assistant is temporarily unavailable. Please try again shortly."
+    )
+    assert "backend unavailable" not in response.text.lower()
 
 
 # --- Real end-to-end integration tests (Day 3 spec requirement) ----------
