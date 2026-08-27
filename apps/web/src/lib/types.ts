@@ -107,3 +107,14 @@ export interface PaymentBlock {
 }
 
 export type PaymentResult = PaymentAllow | PaymentBlock;
+
+/**
+ * Mirrors apps/api/schemas/payments.py's PaymentVerifyOut -- the response
+ * from POST /payments/{order_id}/verify (Day 8's synchronous checkout-
+ * signature verification, distinct from the webhook path).
+ */
+export interface PaymentVerifyResult {
+  order_id: string;
+  status: "PAID" | "FAILED" | "PENDING_PAYMENT" | "PROCESSING" | "UNKNOWN" | "CANCELLED";
+  changed: boolean;
+}

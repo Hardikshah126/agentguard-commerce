@@ -42,6 +42,7 @@ def _make_session(db_connection):
             (context.id,),
         )
         cur.execute("DELETE FROM carts WHERE session_id = %s", (context.id,))
+        cur.execute("DELETE FROM audit_logs WHERE session_id = %s", (context.id,))
         cur.execute("DELETE FROM sessions WHERE id = %s", (context.id,))
         cur.execute("DELETE FROM customers WHERE id = %s", (context.customer_id,))
     db_connection.commit()

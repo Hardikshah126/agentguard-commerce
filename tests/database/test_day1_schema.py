@@ -37,14 +37,17 @@ def test_day1_tables_exist(db_connection):
         assert expected in existing, f"missing table: {expected}"
 
 
-def test_schema_does_not_yet_include_tables_beyond_day6(db_connection):
+def test_schema_does_not_yet_include_tables_beyond_day8(db_connection):
     """Guards against scope creep. Originally asserted Day 1 stopped at
     exactly its four tables; updated as of Day 4 (sessions/carts/
-    cart_items), Day 5 (customer_confirmations), and again as of Day 6
-    (guard_decisions/orders -- see tests/agentguard/, tests/api/test_payments.py)
-    to assert the boundary now relevant: agent_actions/policies/audit_logs
-    (Day 7+ -- idempotency_records was never built at all, AD-07 rejects it
-    outright) must not exist yet."""
+    cart_items), Day 5 (customer_confirmations), Day 6 (guard_decisions/
+    orders), and again as of Day 8 (audit_logs -- explicitly required by
+    payment-flow.md/security.md for webhook + reconciliation logging, see
+    tests/payments/test_webhooks.py) to assert the boundary now relevant:
+    agent_actions/policies (no Day has ever required them) -- and
+    idempotency_records, which was never built at all and never will be;
+    AD-07 rejects it outright in favor of guard_decisions.idempotency_key
+    -- must not exist."""
     rows = db_connection.execute(
         """
         SELECT table_name FROM information_schema.tables
@@ -52,7 +55,7 @@ def test_schema_does_not_yet_include_tables_beyond_day6(db_connection):
         """
     ).fetchall()
     existing = {row[0] for row in rows}
-    not_yet_expected = {"agent_actions", "policies", "audit_logs", "idempotency_records"}
+    not_yet_expected = {"agent_actions", "policies", "idempotency_records"}
     leaked = existing & not_yet_expected
     assert not leaked, f"tables that belong to a later phase already exist: {leaked}"
 

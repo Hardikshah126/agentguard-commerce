@@ -63,13 +63,18 @@ deliverable as plain, directly-callable, fully-tested service functions --
 caller Day 8 builds.
 """
 
+import logging
+
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from services.agentguard import evaluate as agentguard
 from services.cart import service as cart_service
 from services.checkout import service as checkout_service
 from services.payments import razorpay_client
+
+logger = logging.getLogger(__name__)
 
 
 class NoActiveCartError(Exception):
@@ -89,6 +94,10 @@ class OrderNotFoundError(Exception):
 
 
 class StockDecrementFailedError(Exception):
+    pass
+
+
+class PaymentVerificationError(Exception):
     pass
 
 
@@ -306,7 +315,9 @@ def create_payment(
 def _get_order_or_raise(conn: psycopg.Connection, order_id: str) -> dict:
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(
-            "SELECT id, cart_id, confirmation_id, status FROM orders WHERE id = %s",
+            "SELECT o.id, o.cart_id, o.confirmation_id, o.status, o.customer_id, "
+            "o.razorpay_order_id, o.razorpay_payment_id, c.session_id "
+            "FROM orders o JOIN carts c ON c.id = o.cart_id WHERE o.id = %s",
             (order_id,),
         )
         order = cur.fetchone()
@@ -315,7 +326,35 @@ def _get_order_or_raise(conn: psycopg.Connection, order_id: str) -> dict:
     return order
 
 
-def mark_order_paid(conn: psycopg.Connection, order_id: str) -> dict:
+def _write_audit_log(
+    conn: psycopg.Connection, *, session_id: str, actor: str, action: str,
+    input: dict | None = None, decision: str | None = None, reason: str | None = None,
+) -> None:
+    """Append-only, per docs/data-model.md's audit_logs. Not committed here
+    -- callers write this INSIDE the same transaction as the state change
+    it's recording, so a rollback (e.g. mark_order_paid's stock-decrement
+    failure) correctly undoes the audit row too, rather than leaving a
+    log entry for a transition that didn't actually happen.
+
+    `input` is a small, explicitly hand-built dict at every call site in
+    this module (order_id, razorpay_payment_id, event_type, ...) -- never
+    a raw request body, raw webhook payload, or anything containing a
+    signature/secret/token field, so there is no generic redaction step
+    to apply here (security.md section 4's redaction rule exists for
+    logging arbitrary tool-call arguments, e.g. agent_actions -- not
+    applicable to these fixed, narrow, hand-constructed dicts)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO audit_logs (session_id, actor, action, input, decision, reason) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            (session_id, actor, action, Jsonb(input) if input is not None else None, decision, reason),
+        )
+
+
+def mark_order_paid(
+    conn: psycopg.Connection, order_id: str, *,
+    razorpay_payment_id: str | None = None, actor: str = "SYSTEM",
+) -> dict:
     """Deterministic, idempotent PAID transition. Does NOT call Razorpay --
     the caller (Day 8: a signature-verified webhook or synchronous verify
     step) is responsible for having already established that this order's
@@ -326,10 +365,10 @@ def mark_order_paid(conn: psycopg.Connection, order_id: str) -> dict:
     section: "PAID and FAILED are terminal. A webhook or reconciliation
     result arriving for an order already in a terminal state is a no-op").
     Calling this on an already-PAID order is a pure no-op (does not
-    re-decrement stock). Calling it on an already-FAILED order is also a
-    no-op -- nothing in data-model.md's legal-transitions list allows
-    FAILED -> PAID, so this is treated as terminal/no-op rather than
-    inventing a reversal transition.
+    re-decrement stock, does not re-write audit_logs). Calling it on an
+    already-FAILED order is also a no-op -- nothing in data-model.md's
+    legal-transitions list allows FAILED -> PAID, so this is treated as
+    terminal/no-op rather than inventing a reversal transition.
 
     Stock decrement (AD-10): one atomic conditional UPDATE per cart line,
     `WHERE stock >= quantity`, all inside the SAME transaction as the
@@ -339,7 +378,24 @@ def mark_order_paid(conn: psycopg.Connection, order_id: str) -> dict:
     despite AgentGuard's earlier inventory check having passed), the whole
     transaction is rolled back: no partial decrement, order stays
     non-terminal, cart stays LOCKED, confirmation stays ACTIVE -- nothing
-    is marked PAID for a purchase that can't actually be fulfilled."""
+    is marked PAID for a purchase that can't actually be fulfilled.
+
+    Day 8 additions (both optional, additive -- every Day 7 caller that
+    doesn't pass them keeps working unchanged):
+      razorpay_payment_id  recorded on the order row (COALESCE -- never
+                           overwrites an already-set value with NULL) the
+                           first time it's known, since this is the first
+                           point in the whole flow anything ever learns
+                           it. orders.razorpay_payment_id already existed
+                           (Day 6 migration, UNIQUE) and was always NULL
+                           until now.
+      actor                who is responsible for this transition, for the
+                           audit_logs row this function writes on a REAL
+                           (non-no-op) transition -- payment-flow.md
+                           section 6 step 7 names actor=RAZORPAY_WEBHOOK
+                           for the webhook path specifically; the
+                           synchronous verify path and reconciliation use
+                           other values. Defaults to SYSTEM."""
     order = _get_order_or_raise(conn, order_id)
     if order["status"] in ("PAID", "FAILED"):
         return {"status": order["status"], "changed": False}
@@ -366,8 +422,9 @@ def mark_order_paid(conn: psycopg.Connection, order_id: str) -> dict:
                     )
 
             cur.execute(
-                "UPDATE orders SET status = 'PAID', updated_at = now() WHERE id = %s",
-                (order_id,),
+                "UPDATE orders SET status = 'PAID', updated_at = now(), "
+                "razorpay_payment_id = COALESCE(%s, razorpay_payment_id) WHERE id = %s",
+                (razorpay_payment_id, order_id),
             )
             cur.execute(
                 "UPDATE carts SET status = 'CONVERTED', updated_at = now() WHERE id = %s",
@@ -376,6 +433,11 @@ def mark_order_paid(conn: psycopg.Connection, order_id: str) -> dict:
             cur.execute(
                 "UPDATE customer_confirmations SET status = 'CONSUMED' WHERE id = %s",
                 (order["confirmation_id"],),
+            )
+            _write_audit_log(
+                conn, session_id=order["session_id"], actor=actor, action="PAYMENT_SUCCESS",
+                input={"order_id": order_id, "razorpay_payment_id": razorpay_payment_id},
+                decision="PAID",
             )
         conn.commit()
     except Exception:
@@ -389,14 +451,19 @@ def mark_order_paid(conn: psycopg.Connection, order_id: str) -> dict:
     return {"status": "PAID", "changed": True}
 
 
-def mark_order_failed(conn: psycopg.Connection, order_id: str) -> dict:
+def mark_order_failed(
+    conn: psycopg.Connection, order_id: str, *,
+    razorpay_payment_id: str | None = None, actor: str = "SYSTEM",
+) -> dict:
     """Deterministic, idempotent FAILED transition. Never touches
     products.stock (nothing was ever decremented for a non-PAID order) and
     never consumes the confirmation (the customer may still retry with the
     same confirmation, if it's still ACTIVE/unexpired). Idempotent the
     same way as mark_order_paid: PAID and FAILED are both terminal, so
     calling this on either is a no-op -- in particular, an already-PAID
-    order is never reversed to FAILED by this function."""
+    order is never reversed to FAILED by this function. razorpay_payment_id
+    and actor are the same Day 8 additions as mark_order_paid's -- see
+    that function's docstring."""
     order = _get_order_or_raise(conn, order_id)
     if order["status"] in ("PAID", "FAILED"):
         return {"status": order["status"], "changed": False}
@@ -404,13 +471,19 @@ def mark_order_failed(conn: psycopg.Connection, order_id: str) -> dict:
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "UPDATE orders SET status = 'FAILED', updated_at = now() WHERE id = %s",
-                (order_id,),
+                "UPDATE orders SET status = 'FAILED', updated_at = now(), "
+                "razorpay_payment_id = COALESCE(%s, razorpay_payment_id) WHERE id = %s",
+                (razorpay_payment_id, order_id),
             )
             cur.execute(
                 "UPDATE carts SET status = 'ACTIVE', updated_at = now() "
                 "WHERE id = %s AND status = 'LOCKED'",
                 (order["cart_id"],),
+            )
+            _write_audit_log(
+                conn, session_id=order["session_id"], actor=actor, action="PAYMENT_FAILED",
+                input={"order_id": order_id, "razorpay_payment_id": razorpay_payment_id},
+                decision="FAILED",
             )
         conn.commit()
     except Exception:
@@ -418,3 +491,197 @@ def mark_order_failed(conn: psycopg.Connection, order_id: str) -> dict:
         raise
 
     return {"status": "FAILED", "changed": True}
+
+
+def get_order_by_razorpay_order_id(conn: psycopg.Connection, razorpay_order_id: str) -> dict | None:
+    """The authoritative lookup for both the webhook handler and
+    reconciliation (payment-flow.md section 6 step 4 / section 5 step 2)
+    -- razorpay_order_id is UNIQUE-indexed (Day 6 migration), so this is a
+    single indexed lookup, never a scan."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT o.id, o.cart_id, o.confirmation_id, o.status, o.customer_id, "
+            "o.razorpay_order_id, o.razorpay_payment_id, c.session_id "
+            "FROM orders o JOIN carts c ON c.id = o.cart_id WHERE o.razorpay_order_id = %s",
+            (razorpay_order_id,),
+        )
+        return cur.fetchone()
+
+
+def verify_and_mark_paid(
+    conn: psycopg.Connection, *, order_id: str, session_id: str,
+    razorpay_payment_id: str, razorpay_signature: str,
+) -> dict:
+    """POST /payments/{order_id}/verify's core logic (payment-flow.md
+    step 8a) -- the SYNCHRONOUS path, a DIFFERENT mechanism from the
+    webhook (see razorpay_client.py's module docstring for the exact
+    distinction).
+
+    Ownership: re-verified independently via the order's own cart
+    (cart_service.get_cart re-raises CartOwnershipError/CartNotFoundError
+    if this session doesn't own it -- the same "service layer enforces it
+    too" pattern used everywhere else in this codebase, not a new check
+    invented here) -- never trusted from session_id alone without
+    checking the resource it's touching actually belongs to it (AD-09).
+
+    Verifies the Razorpay CHECKOUT signature using the order's OWN STORED
+    razorpay_order_id (never a client-supplied one) plus the
+    client-supplied razorpay_payment_id/razorpay_signature (which
+    legitimately originate from Razorpay's own checkout.js callback in the
+    customer's browser -- attacker-observable, but only verifiable by
+    someone holding RAZORPAY_KEY_SECRET). Only on a verified signature does
+    this call mark_order_paid() -- an invalid signature makes ZERO state
+    changes: no PAID, no stock decrement, no confirmation consumed."""
+    order = _get_order_or_raise(conn, order_id)
+    cart_service.get_cart(conn, order["cart_id"], session_id)  # ownership check
+
+    if not order["razorpay_order_id"]:
+        raise PaymentVerificationError("order has no Razorpay order to verify against")
+
+    verified = razorpay_client.verify_checkout_signature(
+        razorpay_order_id=order["razorpay_order_id"],
+        razorpay_payment_id=razorpay_payment_id,
+        razorpay_signature=razorpay_signature,
+    )
+    if not verified:
+        raise PaymentVerificationError("payment signature verification failed")
+
+    return mark_order_paid(
+        conn, order_id, razorpay_payment_id=razorpay_payment_id, actor="CUSTOMER",
+    )
+
+
+def process_webhook_event(conn: psycopg.Connection, event: dict) -> dict:
+    """The verified-webhook business logic (payment-flow.md section 6,
+    steps 3-8). The caller (apps/api/routes/webhooks.py) is responsible
+    for having ALREADY verified the HMAC signature over the raw body
+    BEFORE this function is ever called -- this function trusts its
+    `event` argument completely, which is only safe because of that
+    precondition.
+
+    Never creates an order from a webhook alone (payment-flow.md step 4)
+    -- an event for an unrecognized razorpay_order_id is logged and
+    ignored, not treated as an error (a webhook retry storm must not
+    produce a 5xx that makes Razorpay think something is wrong on our
+    end -- the route still returns 200 for this case, see that route's
+    docstring). Reuses mark_order_paid/mark_order_failed exactly as Day 7
+    built them, unmodified in their transition logic -- their own
+    idempotency (no-op on an already-terminal order) IS this function's
+    duplicate-webhook protection; nothing here reimplements it or adds a
+    separate webhook-specific idempotency table."""
+    event_type = event.get("event")
+    try:
+        payment_entity = event["payload"]["payment"]["entity"]
+        razorpay_order_id = payment_entity["order_id"]
+        razorpay_payment_id = payment_entity["id"]
+    except (KeyError, TypeError):
+        logger.warning("webhook event missing expected payment fields (event_type=%s)", event_type)
+        return {"handled": False, "reason": "malformed_payload"}
+
+    order = get_order_by_razorpay_order_id(conn, razorpay_order_id)
+    if order is None:
+        logger.warning(
+            "webhook event for unknown razorpay_order_id=%s (event_type=%s, "
+            "razorpay_payment_id=%s) -- no local order found, ignoring",
+            razorpay_order_id, event_type, razorpay_payment_id,
+        )
+        return {"handled": False, "reason": "order_not_found"}
+
+    order_id = str(order["id"])
+    if event_type == "payment.captured":
+        result = mark_order_paid(
+            conn, order_id, razorpay_payment_id=razorpay_payment_id, actor="RAZORPAY_WEBHOOK",
+        )
+    elif event_type == "payment.failed":
+        result = mark_order_failed(
+            conn, order_id, razorpay_payment_id=razorpay_payment_id, actor="RAZORPAY_WEBHOOK",
+        )
+    else:
+        logger.info("webhook event_type=%s not handled, ignoring", event_type)
+        return {"handled": False, "reason": "unhandled_event_type", "event_type": event_type}
+
+    return {"handled": True, "order_id": order_id, **result}
+
+
+def _mark_unknown(conn: psycopg.Connection, order_id: str) -> bool:
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE orders SET status = 'UNKNOWN', updated_at = now() "
+            "WHERE id = %s AND status NOT IN ('PAID', 'FAILED')",
+            (order_id,),
+        )
+        return cur.rowcount > 0
+
+
+def reconcile_order(conn: psycopg.Connection, order_id: str) -> dict:
+    """UNKNOWN-state reconciliation (payment-flow.md section 5). A single
+    reconciliation attempt: queries Razorpay directly using the order's
+    OWN stored razorpay_order_id (never a client-supplied one, and never
+    a second Razorpay.create_order call -- no new order is ever created
+    for the same attempt, per that section's explicit requirement), and
+    applies a definitive outcome via mark_order_paid/mark_order_failed if
+    Razorpay's answer is conclusive, or marks/leaves the order UNKNOWN if
+    it is still ambiguous (no payment recorded yet) or Razorpay itself is
+    unreachable.
+
+    Only a `captured` payment counts as definitively PAID -- matching the
+    one webhook event this project's docs actually name
+    (payment.captured); an `authorized`-but-not-yet-captured payment is
+    left ambiguous rather than treated as a success. Safe to call
+    repeatedly: every call is independent and idempotent via
+    mark_order_paid/mark_order_failed's own idempotency. This function
+    does NOT implement a bounded-retry loop or scheduler itself --
+    payment-flow.md notes the retry/backoff wrapper "can be a synchronous
+    retry-with-backoff inside the same request for MVP, or a small
+    background job"; building that trigger is explicitly Day 9+ scope
+    (see the Day 8 report), not this function's job. Every attempt is
+    logged to audit_logs (actor=SYSTEM, action=PAYMENT_RECONCILIATION),
+    per that section's step 4 -- as its own row, distinct from the
+    PAYMENT_SUCCESS/PAYMENT_FAILED row mark_order_paid/mark_order_failed
+    write when the outcome is definitive, since "we attempted to
+    reconcile this order" and "this order was marked paid/failed" are
+    different facts."""
+    order = _get_order_or_raise(conn, order_id)
+    if order["status"] in ("PAID", "FAILED"):
+        return {"status": order["status"], "changed": False, "reconciliation": "already_terminal"}
+
+    if not order["razorpay_order_id"]:
+        raise PaymentVerificationError("order has no razorpay_order_id -- nothing to reconcile against")
+
+    try:
+        payments = razorpay_client.fetch_order_payments(order["razorpay_order_id"])
+    except Exception as exc:
+        _mark_unknown(conn, order_id)
+        result = {"status": "UNKNOWN", "changed": True}
+        outcome, reason, reconciliation = (
+            "UNKNOWN", f"Razorpay unreachable: {type(exc).__name__}", "razorpay_unreachable",
+        )
+    else:
+        captured = [p for p in payments if p.get("status") == "captured"]
+        definitively_failed = [p for p in payments if p.get("status") == "failed"]
+
+        if captured:
+            result = mark_order_paid(
+                conn, order_id, razorpay_payment_id=captured[0]["id"], actor="SYSTEM",
+            )
+            outcome, reason, reconciliation = "PAID", None, "razorpay_confirmed_paid"
+        elif definitively_failed:
+            result = mark_order_failed(
+                conn, order_id, razorpay_payment_id=definitively_failed[0]["id"], actor="SYSTEM",
+            )
+            outcome, reason, reconciliation = "FAILED", None, "razorpay_confirmed_failed"
+        else:
+            _mark_unknown(conn, order_id)
+            result = {"status": "UNKNOWN", "changed": True}
+            outcome, reason, reconciliation = (
+                "UNKNOWN", "no definitive payment found yet", "no_definitive_payment_yet",
+            )
+
+    _write_audit_log(
+        conn, session_id=order["session_id"], actor="SYSTEM", action="PAYMENT_RECONCILIATION",
+        input={"order_id": order_id, "razorpay_order_id": order["razorpay_order_id"]},
+        decision=outcome, reason=reason,
+    )
+    conn.commit()
+
+    return {**result, "reconciliation": reconciliation}

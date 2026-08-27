@@ -35,3 +35,22 @@ class PaymentBlockOut(BaseModel):
     reasons: list[str]
     expected_amount_paise: int
     requested_amount_paise: int | None
+
+
+class VerifyPaymentRequest(BaseModel):
+    """POST /payments/{order_id}/verify (payment-flow.md step 8a) --
+    deliberately has NO razorpay_order_id field and NO "success"/"status"
+    field: the order_id path parameter identifies which order, the order's
+    OWN stored razorpay_order_id (never a client-supplied one) is used
+    server-side for signature verification, and whether the payment
+    succeeded is something this endpoint determines itself from the
+    signature -- never something the client gets to assert."""
+
+    razorpay_payment_id: str
+    razorpay_signature: str
+
+
+class PaymentVerifyOut(BaseModel):
+    order_id: str
+    status: str
+    changed: bool

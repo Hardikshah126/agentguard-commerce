@@ -1,10 +1,16 @@
-"""Payments API endpoint tests -- POST /payments/create.
+"""Payments API endpoint tests -- POST /payments/create and
+POST /payments/{order_id}/verify.
 
 Real HTTP through the real FastAPI app, real database. The Razorpay call
 itself is replaced via app.dependency_overrides[payments_routes.get_create_order]
 (same pattern as apps/api/routes/agent.py's get_llm_provider) -- routine
 tests never touch the real network, matching "do not waste [external]
-quota" applied to Razorpay, not just Gemini.
+quota" applied to Razorpay, not just Gemini. The verify endpoint's
+checkout-signature check is similarly replaced via monkeypatching
+services.payments.razorpay_client.verify_checkout_signature, a plain
+module-level function call inside verify_and_mark_paid (not a bound
+default argument), so this takes effect correctly -- see Day 7's report
+for why that distinction matters in this codebase.
 """
 
 import uuid
@@ -14,6 +20,7 @@ from fastapi.testclient import TestClient
 
 from apps.api.main import app
 from apps.api.routes import payments as payments_routes
+from services.payments import razorpay_client
 from services.session.service import create_session
 
 
@@ -43,6 +50,7 @@ def auth_headers(db_connection):
             (context.id,),
         )
         cur.execute("DELETE FROM carts WHERE session_id = %s", (context.id,))
+        cur.execute("DELETE FROM audit_logs WHERE session_id = %s", (context.id,))
         cur.execute("DELETE FROM sessions WHERE id = %s", (context.id,))
         cur.execute("DELETE FROM customers WHERE id = %s", (context.customer_id,))
     db_connection.commit()
@@ -337,3 +345,200 @@ def test_razorpay_create_order_failure_releases_cart_and_leaks_no_raw_exception(
             "the Razorpay failure happened strictly after the decision, and does not retroactively "
             "change what AgentGuard decided"
         )
+
+
+# --- Day 8: POST /payments/{order_id}/verify --------------------------------
+
+def _allowed_order(client, auth_headers, nike_air_run_id, fake_razorpay, quantity=2):
+    cart_id, cart, confirmation = _confirm_cart(client, auth_headers, nike_air_run_id, quantity)
+    response = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"]},
+    ).json()
+    return response["order_id"], cart_id
+
+
+def _order_status(db_connection, order_id):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT status FROM orders WHERE id = %s", (order_id,))
+        return cur.fetchone()[0]
+
+
+def _stock(db_connection, product_id):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT stock FROM products WHERE id = %s", (product_id,))
+        return cur.fetchone()[0]
+
+
+@pytest.fixture(autouse=True)
+def _restore_nike_air_run_stock_for_verify_tests(db_connection, nike_air_run_id):
+    """Same unconditional-restore hygiene as tests/api/test_webhooks.py --
+    the tests below drive real PAID transitions (real stock decrements)."""
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT stock FROM products WHERE id = %s", (nike_air_run_id,))
+        before = cur.fetchone()[0]
+    yield
+    with db_connection.cursor() as cur:
+        cur.execute("UPDATE products SET stock = %s WHERE id = %s", (before, nike_air_run_id))
+    db_connection.commit()
+
+
+def test_verify_with_valid_signature_marks_order_paid(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection, monkeypatch,
+):
+    order_id, cart_id = _allowed_order(client, auth_headers, nike_air_run_id, fake_razorpay)
+    monkeypatch.setattr(razorpay_client, "verify_checkout_signature", lambda **kwargs: True)
+    payment_id = f"pay_fake_verified_{uuid.uuid4().hex[:12]}"
+
+    response = client.post(
+        f"/payments/{order_id}/verify", headers=auth_headers,
+        json={"razorpay_payment_id": payment_id, "razorpay_signature": "sig_doesnt_matter_here"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body == {"order_id": order_id, "status": "PAID", "changed": True}
+    assert _order_status(db_connection, order_id) == "PAID"
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT razorpay_payment_id FROM orders WHERE id = %s", (order_id,))
+        assert cur.fetchone()[0] == payment_id
+
+
+def test_verify_with_invalid_signature_makes_no_state_change(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection, monkeypatch,
+):
+    order_id, cart_id = _allowed_order(client, auth_headers, nike_air_run_id, fake_razorpay)
+    stock_before = _stock(db_connection, nike_air_run_id)
+    monkeypatch.setattr(razorpay_client, "verify_checkout_signature", lambda **kwargs: False)
+
+    response = client.post(
+        f"/payments/{order_id}/verify", headers=auth_headers,
+        json={"razorpay_payment_id": "pay_fake", "razorpay_signature": "forged_signature"},
+    )
+    assert response.status_code == 422
+    assert _order_status(db_connection, order_id) == "PENDING_PAYMENT"
+    assert _stock(db_connection, nike_air_run_id) == stock_before
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT status FROM carts WHERE id = %s", (cart_id,))
+        assert cur.fetchone()[0] == "LOCKED", "an invalid verify must not release/convert the cart either"
+
+
+def test_verify_response_leaks_no_crypto_detail_on_failure(
+    client, auth_headers, nike_air_run_id, fake_razorpay, monkeypatch,
+):
+    order_id, cart_id = _allowed_order(client, auth_headers, nike_air_run_id, fake_razorpay)
+    monkeypatch.setattr(razorpay_client, "verify_checkout_signature", lambda **kwargs: False)
+
+    response = client.post(
+        f"/payments/{order_id}/verify", headers=auth_headers,
+        json={"razorpay_payment_id": "pay_fake", "razorpay_signature": "forged_signature"},
+    )
+    body_text = response.text.lower()
+    assert "key_secret" not in body_text
+    assert "forged_signature" not in body_text
+
+
+def test_verify_rejects_wrong_customers_order_with_403(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection, monkeypatch,
+):
+    order_id, cart_id = _allowed_order(client, auth_headers, nike_air_run_id, fake_razorpay)
+    monkeypatch.setattr(razorpay_client, "verify_checkout_signature", lambda **kwargs: True)
+
+    other_raw_token, other_context = create_session(db_connection)
+    try:
+        other_headers = {"Authorization": f"Bearer {other_raw_token}"}
+        response = client.post(
+            f"/payments/{order_id}/verify", headers=other_headers,
+            json={"razorpay_payment_id": "pay_fake", "razorpay_signature": "sig"},
+        )
+        assert response.status_code == 403
+        assert _order_status(db_connection, order_id) == "PENDING_PAYMENT"
+    finally:
+        with db_connection.cursor() as cur:
+            cur.execute("DELETE FROM sessions WHERE id = %s", (other_context.id,))
+            cur.execute("DELETE FROM customers WHERE id = %s", (other_context.customer_id,))
+        db_connection.commit()
+
+
+def test_verify_rejects_missing_token_with_401(client):
+    response = client.post(
+        "/payments/some-order-id/verify",
+        json={"razorpay_payment_id": "pay_fake", "razorpay_signature": "sig"},
+    )
+    assert response.status_code == 401
+
+
+def test_verify_nonexistent_order_returns_404(client, auth_headers):
+    response = client.post(
+        "/payments/00000000-0000-0000-0000-000000000000/verify", headers=auth_headers,
+        json={"razorpay_payment_id": "pay_fake", "razorpay_signature": "sig"},
+    )
+    assert response.status_code == 404
+
+
+def test_duplicate_verify_after_success_is_a_noop(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection, monkeypatch,
+):
+    order_id, cart_id = _allowed_order(client, auth_headers, nike_air_run_id, fake_razorpay)
+    monkeypatch.setattr(razorpay_client, "verify_checkout_signature", lambda **kwargs: True)
+    payment_id = f"pay_fake_{uuid.uuid4().hex[:12]}"
+
+    first = client.post(
+        f"/payments/{order_id}/verify", headers=auth_headers,
+        json={"razorpay_payment_id": payment_id, "razorpay_signature": "sig"},
+    )
+    assert first.json()["changed"] is True
+    stock_after_first = _stock(db_connection, nike_air_run_id)
+
+    second = client.post(
+        f"/payments/{order_id}/verify", headers=auth_headers,
+        json={"razorpay_payment_id": payment_id, "razorpay_signature": "sig"},
+    )
+    assert second.status_code == 200
+    body = second.json()
+    assert body == {"order_id": order_id, "status": "PAID", "changed": False}
+    assert _stock(db_connection, nike_air_run_id) == stock_after_first, (
+        "duplicate verification must not decrement stock twice"
+    )
+
+
+def test_verify_and_webhook_racing_the_same_order_only_decrements_once(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection, monkeypatch,
+):
+    """Scenario E's cross-mechanism duplicate case (payment-flow.md
+    section 6 step 5/threat #11): the synchronous verify and an
+    asynchronous webhook both arrive for the same order -- whichever
+    lands first wins, the second is a harmless no-op through the SAME
+    mark_order_paid idempotency, not a separate mechanism."""
+    from services.payments import service as payments_service
+
+    order_id, cart_id = _allowed_order(client, auth_headers, nike_air_run_id, fake_razorpay)
+    monkeypatch.setattr(razorpay_client, "verify_checkout_signature", lambda **kwargs: True)
+
+    verify_response = client.post(
+        f"/payments/{order_id}/verify", headers=auth_headers,
+        json={"razorpay_payment_id": f"pay_fake_{uuid.uuid4().hex[:12]}", "razorpay_signature": "sig"},
+    )
+    assert verify_response.json()["changed"] is True
+    stock_after_verify = _stock(db_connection, nike_air_run_id)
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT razorpay_order_id FROM orders WHERE id = %s", (order_id,))
+        (razorpay_order_id,) = cur.fetchone()
+
+    webhook_result = payments_service.process_webhook_event(
+        db_connection,
+        {
+            "event": "payment.captured",
+            "payload": {
+                "payment": {
+                    "entity": {
+                        "id": f"pay_fake_webhook_{uuid.uuid4().hex[:12]}",
+                        "order_id": razorpay_order_id,
+                        "status": "captured",
+                    }
+                }
+            },
+        },
+    )
+    assert webhook_result["changed"] is False
+    assert _stock(db_connection, nike_air_run_id) == stock_after_verify

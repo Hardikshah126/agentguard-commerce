@@ -22,7 +22,13 @@ from psycopg import Connection
 
 from apps.api.auth import require_session
 from apps.api.db import get_connection
-from apps.api.schemas.payments import CreatePaymentRequest, PaymentAllowOut, PaymentBlockOut
+from apps.api.schemas.payments import (
+    CreatePaymentRequest,
+    PaymentAllowOut,
+    PaymentBlockOut,
+    PaymentVerifyOut,
+    VerifyPaymentRequest,
+)
 from services.cart import service as cart_service
 from services.checkout import service as checkout_service
 from services.payments import service as payments_service
@@ -77,6 +83,15 @@ def _handle_payment_errors(fn, *args, **kwargs):
         raise HTTPException(status_code=404, detail=str(exc))
     except payments_service.CartLockConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    except payments_service.OrderNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except payments_service.PaymentVerificationError:
+        # Never echo back which part of the signature check failed --
+        # same "reject, don't explain why" discipline as the webhook
+        # route (docs/security.md). No DB mutation has happened by this
+        # point (verify_and_mark_paid raises this before calling
+        # mark_order_paid).
+        raise HTTPException(status_code=422, detail="payment could not be verified")
     except payments_service.RazorpayOrderCreationError as exc:
         # Never return str(exc) here -- it can carry the underlying
         # provider/network exception's raw text (connection errors,
@@ -109,3 +124,32 @@ def create_payment(
     if result["decision"] == "ALLOW":
         return PaymentAllowOut.model_validate(result)
     return PaymentBlockOut.model_validate(result)
+
+
+@router.post("/payments/{order_id}/verify")
+def verify_payment(
+    order_id: str,
+    request: VerifyPaymentRequest,
+    session: SessionContext = Depends(require_session),
+    conn: Connection = Depends(_get_db),
+) -> PaymentVerifyOut:
+    """The SYNCHRONOUS payment-verification path (payment-flow.md step
+    8a) -- distinct from POST /webhooks/razorpay's asynchronous HMAC
+    path (apps/api/routes/webhooks.py). Requires the same bearer-token
+    session as every other customer-facing endpoint; ownership of this
+    specific order is then re-verified inside verify_and_mark_paid()
+    against the order's own cart, same "service layer enforces it too"
+    reasoning as create_payment() above. The client supplies only the
+    Razorpay-issued payment id/signature from its own checkout.js
+    callback -- never a "success" claim -- and this handler never
+    trusts that pair until services/payments/service.py has verified it
+    against RAZORPAY_KEY_SECRET server-side."""
+    result = _handle_payment_errors(
+        payments_service.verify_and_mark_paid,
+        conn,
+        order_id=order_id,
+        session_id=session.id,
+        razorpay_payment_id=request.razorpay_payment_id,
+        razorpay_signature=request.razorpay_signature,
+    )
+    return PaymentVerifyOut(order_id=order_id, status=result["status"], changed=result["changed"])
