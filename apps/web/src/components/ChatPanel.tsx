@@ -4,8 +4,9 @@ import { useState } from "react";
 
 import { CartPanel } from "@/components/CartPanel";
 import { ConfirmationPanel } from "@/components/ConfirmationPanel";
+import { PaymentPanel } from "@/components/PaymentPanel";
 import { ProductCard } from "@/components/ProductCard";
-import type { Cart, Product } from "@/lib/types";
+import type { Cart, Confirmation, Product } from "@/lib/types";
 
 /**
  * Conversational shopping panel. Client Component (needs message-list
@@ -41,6 +42,7 @@ export function ChatPanel() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [cart, setCart] = useState<Cart | null>(null);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -186,7 +188,16 @@ export function ChatPanel() {
       )}
 
       {cart && cart.items.length > 0 && (
-        <ConfirmationPanel cart={cart} sessionToken={sessionToken} />
+        <ConfirmationPanel
+          cart={cart}
+          sessionToken={sessionToken}
+          confirmation={confirmation}
+          onConfirmed={setConfirmation}
+        />
+      )}
+
+      {cart && cart.items.length > 0 && (
+        <PaymentPanel cart={cart} confirmation={confirmation} sessionToken={sessionToken} />
       )}
     </div>
   );

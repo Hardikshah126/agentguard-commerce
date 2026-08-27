@@ -5,11 +5,12 @@ exchange. It depends only on the LLMProvider interface (services/agent/llm.py)
 and the deterministic tool layer (services/agent/tools.py) -- never on a
 provider SDK's types directly (currently Gemini's `google.genai`; this file
 did not change when the provider was swapped from Anthropic), and never
-directly on services/cart or services/checkout itself -- this module only
-ever reaches them through execute_tool's dispatch, the same as every other
-tool. It never imports, and has no code path to, services/payments,
-services/agentguard, or the Razorpay client -- those don't exist yet
-(docs/implementation-plan.md Day 5 scope limits).
+directly on services/cart, services/checkout, services/payments, or
+services/agentguard themselves -- this module only ever reaches any of
+them through execute_tool's dispatch, the same as every other tool
+(request_payment included, as of Day 6). It never imports the Razorpay
+client or a Razorpay credential -- see services/agent/tools.py's own
+docstring for the exact, narrower boundary that module holds.
 
 Session/conversation HISTORY is still an in-memory dict (SessionStore below)
 -- that part is unchanged from Day 3 and remains a real, stated limitation:
@@ -41,7 +42,7 @@ SYSTEM_PROMPT = """You are the AI commerce agent for UrbanKicks, a running-gear 
 Your job is to help customers discover products, build a cart, and refine
 their preferences through conversation. You do this using the
 search_products, get_product, recommend_products, add_to_cart,
-remove_from_cart, get_cart, and confirm_purchase tools.
+remove_from_cart, get_cart, confirm_purchase, and request_payment tools.
 
 Rules:
 1. Use tool results for every product fact you state -- name, brand, price,
@@ -71,12 +72,26 @@ Rules:
    confirmation -- calling this tool, which writes a real database record,
    is. Never claim the customer's order is confirmed unless this tool
    actually returned a confirmation.
-8. You cannot take any payment action or actually charge the customer --
-   those tools do not exist yet. After confirm_purchase succeeds, tell the
-   customer their order is confirmed and payment is coming soon; never say
-   a payment has been made or processed.
-9. Keep responses conversational and concise. Mention 2-4 products at a
-   time, not an exhaustive dump of every search result.
+8. After confirm_purchase succeeds, if the customer wants to actually pay,
+   call request_payment with requested_amount_rupees set to EXACTLY
+   confirm_purchase's approved_amount_rupees -- never a different, rounded,
+   estimated, or recomputed number. This amount is never what actually
+   gets charged (the backend independently re-derives and verifies it) --
+   stating anything other than the exact confirmed amount will cause the
+   attempt to be blocked, not charge the wrong amount. Check the tool
+   result's "decision" field: only say the payment succeeded if it is
+   "ALLOW"; if it is "BLOCK", tell the customer plainly using the
+   "reasons" field, do not guess why, and do not retry with a different
+   amount yourself -- ask the customer what they'd like to do. Never call
+   request_payment before confirm_purchase has succeeded for this cart.
+9. You cannot call Razorpay or any payment provider directly, and you
+   never see or state a payment credential -- there is no tool for
+   either. After confirm_purchase succeeds but before the customer wants
+   to pay, tell them their order is confirmed and ask if they'd like to
+   proceed with payment; never say a payment has been made or processed
+   until request_payment has actually returned "ALLOW".
+10. Keep responses conversational and concise. Mention 2-4 products at a
+    time, not an exhaustive dump of every search result.
 """
 
 MAX_TOOL_ITERATIONS = 6

@@ -1,10 +1,10 @@
-"""Razorpay client wrapper and order/payment state management.
+"""Razorpay client wrapper and payment orchestration.
 
-Not implemented yet as part of the application — see docs/implementation-plan.md,
-Day 8 (webhooks + state machine) and Day 5 (first live payment, using the Razorpay
-client proven standalone by scripts/spike_razorpay.py on Day 1).
+razorpay_client.py: the ONLY module that may import the Razorpay secret
+key (docs/security.md section 3).
 
-Architectural constraint (see docs/security.md §3): this is the ONLY module
-that may import the Razorpay secret key. It must never be imported by
-services/agent.
+service.py: create_payment() -- "the only door" (AD-01/AD-02). Called from
+apps/api/routes/payments.py (HTTP) and services/agent/tools.py's
+execute_request_payment (the only AI tool that can reach it) -- both call
+this SAME function, not separate implementations.
 """

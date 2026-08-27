@@ -207,7 +207,15 @@ def get_active_confirmation(conn: psycopg.Connection, cart_id: str) -> dict | No
     return _confirmation_row_to_dict(row)
 
 
-def _verify_stock(conn: psycopg.Connection, items: list[dict]) -> None:
+def verify_stock(conn: psycopg.Connection, items: list[dict]) -> None:
+    """Public (no leading underscore, unlike this module's other helpers):
+    services/agentguard/evaluate.py calls this directly as its own
+    `inventory` check, independently of initiate_checkout(), so that a
+    stock failure doesn't prevent the OTHER checks (customer_consent,
+    cart_integrity) from also being independently evaluated and recorded
+    -- architecture.md requires every check's result to be recorded
+    regardless of which one(s) fail, which a single short-circuiting call
+    to initiate_checkout() can't give AgentGuard on its own."""
     if not items:
         return
     product_ids = [item["product_id"] for item in items]
@@ -235,7 +243,7 @@ def initiate_checkout(conn: psycopg.Connection, *, cart_id: str, session_id: str
            (401 is enforced one layer up, by apps/api/auth.py's
            require_session, before this function is ever reached)
       3.   verify cart is valid                 -- _require_ready_cart
-      4.   verify stock                         -- _verify_stock, live
+      4.   verify stock                         -- verify_stock, live
            products.stock, no reservation/decrement (that's AD-10 /
            Day 7+; this only checks, never touches stock)
       5.   verify confirmation exists            -- get_active_confirmation
@@ -268,7 +276,7 @@ def initiate_checkout(conn: psycopg.Connection, *, cart_id: str, session_id: str
     cart = cart_service.get_cart(conn, cart_id, session_id)  # 1-2
     _require_ready_cart(cart)  # 3
 
-    _verify_stock(conn, cart["items"])  # 4
+    verify_stock(conn, cart["items"])  # 4
 
     confirmation = get_active_confirmation(conn, cart_id)  # 5
     if confirmation is None:

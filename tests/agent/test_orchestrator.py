@@ -25,6 +25,16 @@ def real_session_id(db_connection):
     yield context.id
     with db_connection.cursor() as cur:
         cur.execute(
+            "DELETE FROM orders WHERE cart_id IN "
+            "(SELECT id FROM carts WHERE session_id = %s)",
+            (context.id,),
+        )
+        cur.execute(
+            "DELETE FROM guard_decisions WHERE cart_id IN "
+            "(SELECT id FROM carts WHERE session_id = %s)",
+            (context.id,),
+        )
+        cur.execute(
             "DELETE FROM customer_confirmations WHERE cart_id IN "
             "(SELECT id FROM carts WHERE session_id = %s)",
             (context.id,),
@@ -416,3 +426,119 @@ def test_cart_tools_do_not_leak_between_different_sessions(db_connection, real_s
             cur.execute("DELETE FROM sessions WHERE id = %s", (other_context.id,))
             cur.execute("DELETE FROM customers WHERE id = %s", (other_context.customer_id,))
         db_connection.commit()
+
+
+# --- Day 6: request_payment through the orchestrator -------------------
+
+def test_full_flow_add_to_cart_confirm_purchase_request_payment_allow(
+    db_connection, real_session_id, monkeypatch,
+):
+    """The literal Day 6 integration flow: session -> chat -> add_to_cart
+    -> chat -> confirm_purchase -> chat -> request_payment -> ALLOW, all
+    through the real orchestrator loop and real database, scripted LLM
+    and a fake Razorpay client only."""
+    from services.payments import service as payments_service
+
+    def fake_create_order(*, amount_paise, currency, receipt):
+        return {"id": "order_orch_fake", "amount": amount_paise, "currency": currency, "status": "created"}
+
+    monkeypatch.setattr(payments_service.razorpay_client, "create_order", fake_create_order)
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id, price_paise FROM products WHERE name = 'Nike Air Run'")
+        product_id, price_paise = cur.fetchone()
+
+    store = SessionStore()
+
+    add_llm = FakeLLMProvider([
+        tool_call_response("add_to_cart", {
+            "product_id": str(product_id), "size": None, "quantity": 1,
+        }),
+        text_response("Added 1 Nike Air Run to your cart."),
+    ])
+    run_turn(llm=add_llm, conn=db_connection, session_store=store,
+             session_id=real_session_id, user_message="add 1 Nike Air Run")
+
+    confirm_llm = FakeLLMProvider([
+        tool_call_response("confirm_purchase", {}),
+        text_response(f"Confirmed: Rs {price_paise / 100}."),
+    ])
+    run_turn(llm=confirm_llm, conn=db_connection, session_store=store,
+             session_id=real_session_id, user_message="yes, buy it")
+
+    pay_llm = FakeLLMProvider([
+        tool_call_response("request_payment", {
+            "requested_amount_rupees": price_paise / 100, "idempotency_ref": None,
+        }),
+        text_response("Payment approved -- you're all set."),
+    ])
+    result = run_turn(llm=pay_llm, conn=db_connection, session_store=store,
+                       session_id=real_session_id, user_message="pay now")
+
+    assert result.reply == "Payment approved -- you're all set."
+
+    with db_connection.cursor() as cur:
+        cur.execute(
+            "SELECT o.status, o.amount_paise, c.status FROM orders o "
+            "JOIN carts c ON c.id = o.cart_id WHERE c.session_id = %s",
+            (real_session_id,),
+        )
+        order_status, order_amount, cart_status = cur.fetchone()
+    assert order_status == "PENDING_PAYMENT"
+    assert order_amount == price_paise
+    assert cart_status == "LOCKED"
+
+
+def test_request_payment_through_orchestrator_blocks_on_mismatched_amount(
+    db_connection, real_session_id,
+):
+    """The mandatory failure-demo flow, driven through the orchestrator:
+    the AI states a wrong requested_amount_rupees; AgentGuard BLOCKs, and
+    the tool result the model sees reflects that -- no Razorpay call is
+    even reachable here (no fake_create_order is installed at all; a
+    real call would fail loudly rather than silently pass)."""
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id, price_paise FROM products WHERE name = 'Nike Air Run'")
+        product_id, price_paise = cur.fetchone()
+
+    store = SessionStore()
+
+    add_llm = FakeLLMProvider([
+        tool_call_response("add_to_cart", {
+            "product_id": str(product_id), "size": None, "quantity": 1,
+        }),
+        text_response("Added."),
+    ])
+    run_turn(llm=add_llm, conn=db_connection, session_store=store,
+             session_id=real_session_id, user_message="add 1 Nike Air Run")
+
+    confirm_llm = FakeLLMProvider([
+        tool_call_response("confirm_purchase", {}),
+        text_response("Confirmed."),
+    ])
+    run_turn(llm=confirm_llm, conn=db_connection, session_store=store,
+             session_id=real_session_id, user_message="yes, buy it")
+
+    wrong_rupees = (price_paise * 10) / 100
+    pay_llm = FakeLLMProvider([
+        tool_call_response("request_payment", {
+            "requested_amount_rupees": wrong_rupees, "idempotency_ref": None,
+        }),
+        text_response("That didn't go through -- the amount didn't match what you approved."),
+    ])
+    result = run_turn(llm=pay_llm, conn=db_connection, session_store=store,
+                       session_id=real_session_id, user_message="pay a different amount")
+
+    assert "didn't" in result.reply.lower() or "match" in result.reply.lower()
+
+    with db_connection.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM orders o JOIN carts c ON c.id = o.cart_id "
+            "WHERE c.session_id = %s",
+            (real_session_id,),
+        )
+        assert cur.fetchone()[0] == 0
+        cur.execute(
+            "SELECT status FROM carts WHERE session_id = %s", (real_session_id,),
+        )
+        assert cur.fetchone()[0] == "ACTIVE"

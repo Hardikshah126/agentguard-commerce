@@ -1,19 +1,24 @@
 """The agent's tool surface: schemas, argument validation, and execution.
 
-Seven tools: search_products, get_product, recommend_products (Day 3,
+Eight tools: search_products, get_product, recommend_products (Day 3,
 read-only, catalog-backed); add_to_cart, remove_from_cart, get_cart
-(Day 4, cart-backed); confirm_purchase (Day 5, checkout-backed). Every
-schema is deliberately narrow -- none of them accept a price, amount,
-stock value, currency override, or any field that could let the model
-assert a fact instead of look one up. This is the mechanism behind
-docs/architecture.md section 4 ("no tool the agent can call accepts a
-price, discount, or authoritative amount argument") and PRD rule #2
-("never invent prices") -- enforced by what the schema will even accept,
-not by asking the model nicely in a system prompt. confirm_purchase
-extends that discipline the furthest: it takes NO arguments at all, so
-there is no field of any kind for the model to populate, correctly or
-otherwise -- it can only ever confirm the current session's current cart,
-exactly as it stands in the database at call time.
+(Day 4, cart-backed); confirm_purchase (Day 5, checkout-backed);
+request_payment (Day 6, the ONLY tool that can trigger money movement).
+Every schema is deliberately narrow -- none of them accept a price,
+authoritative amount, stock value, currency override, or any field that
+could let the model assert a fact instead of look one up. This is the
+mechanism behind docs/architecture.md section 4 ("no tool the agent can
+call accepts a price, discount, or authoritative amount argument") and
+PRD rule #2 ("never invent prices") -- enforced by what the schema will
+even accept, not by asking the model nicely in a system prompt.
+request_payment is the one deliberate, documented exception to "no amount
+field": it accepts requested_amount_rupees, kept specifically because
+AD-03 requires it for the mandatory failure demo (Rs 5,098 approved vs
+Rs 50,980 requested) -- but that value is NEVER authoritative. It reaches
+services/agentguard/evaluate.py as untrusted comparison input only; the
+amount that actually reaches Razorpay is always AgentGuard's own live
+recompute (see request_payment's tool description and
+execute_request_payment below).
 
 Two independent layers keep this narrow, on purpose:
   1. `strict: true` + `additionalProperties: false` on every tool schema
@@ -28,21 +33,30 @@ The catalog tools only ever call services/catalog/search.py's read-only
 functions. The cart tools only ever call services/cart/service.py.
 confirm_purchase only ever calls services/checkout/service.py's
 create_confirmation -- never initiate_checkout (see that module's
-docstring for why checkout initiation deliberately has no AI tool at all:
-architecture.md's own tool surface only documents a confirmation-creation
-tool at this stage, not a separate "check readiness" tool, and there is no
-payment tool yet for a readiness check to lead into). All of these enforce
-cart/confirmation ownership against the authenticated session itself (see
-each module's docstring) -- there is no cart_id or session_id argument on
-any tool schema in this file for the model to supply or forge; the session
-comes from server-side auth state (execute_tool's session_id parameter),
-never from model-controlled input. Nothing here writes to `products`, and
-nothing here imports anything from services/payments or the Razorpay
-client.
+docstring for why checkout initiation deliberately has no AI tool of its
+own). request_payment only ever calls services/payments/service.py's
+create_payment() -- the SAME function apps/api/routes/payments.py's HTTP
+handler calls, so "there is exactly one endpoint that can cause money to
+move" (AD-02) is one function both paths share, not two implementations
+that happen to agree. This module NEVER imports
+services.payments.razorpay_client, `razorpay`, or any Razorpay credential
+field directly -- create_payment() is the only boundary this file
+crosses, and everything on the other side of it (the actual Razorpay
+call) runs entirely server-side; no credential, and no raw Razorpay
+response, is ever returned in a tool result the model sees. See
+tests/agent/test_tools.py's structural check.
 
-Still explicitly NOT here, per docs/implementation-plan.md's Day 5 scope:
-request_payment, any Razorpay or AgentGuard tool, and no tool that can
-call POST /checkout/{cart_id}/initiate.
+All of these enforce cart/confirmation/payment ownership against the
+authenticated session itself (see each module's docstring) -- there is no
+cart_id or session_id argument on any tool schema in this file for the
+model to supply or forge; the session comes from server-side auth state
+(execute_tool's session_id parameter), never from model-controlled input.
+Nothing here writes to `products`.
+
+Still explicitly NOT here, per docs/implementation-plan.md's Day 6 scope:
+any AgentGuard tool (no "/guard/evaluate" tool -- AgentGuard is reached
+only as a side effect of create_payment(), never directly), and no tool
+that can call POST /checkout/{cart_id}/initiate.
 """
 
 import uuid
@@ -53,6 +67,7 @@ from pydantic import BaseModel
 from services.cart import service as cart_service
 from services.catalog import search as catalog_search
 from services.checkout import service as checkout_service
+from services.payments import service as payments_service
 
 TOOLS: list[dict] = [
     {
@@ -235,16 +250,67 @@ TOOLS: list[dict] = [
             "the current session's current cart, exactly as it stands in "
             "the database -- there is no way to confirm a different amount "
             "or a different cart. This does not charge the customer and "
-            "does not call any payment provider -- no payment capability "
-            "exists yet. After calling this, tell the customer their order "
-            "is confirmed and awaiting payment; never say the payment "
-            "itself has been made or processed."
+            "does not call any payment provider by itself -- it only "
+            "records approval. Use request_payment separately, and only "
+            "after this call has succeeded, to actually attempt payment. "
+            "After calling this, tell the customer their order is "
+            "confirmed; never say the payment itself has been made or "
+            "processed."
         ),
         "strict": True,
         "input_schema": {
             "type": "object",
             "properties": {},
             "required": [],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "request_payment",
+        "description": (
+            "Attempt to charge the customer for their confirmed cart. "
+            "Only call this after confirm_purchase has already succeeded "
+            "for this cart -- if there is no confirmation yet, call "
+            "confirm_purchase first (or tell the customer to confirm). "
+            "requested_amount_rupees must be exactly the amount the "
+            "customer confirmed (from confirm_purchase's "
+            "approved_amount_rupees) -- state it plainly, never estimate, "
+            "round, or recompute it. This value is NOT what actually gets "
+            "charged: the backend independently re-derives the real "
+            "amount from the database and only ever charges that. If you "
+            "state anything other than the exact confirmed amount here, "
+            "the attempt will be blocked. This tool never returns "
+            "payment credentials, and it does not guarantee success -- "
+            "check the result's 'decision' field (ALLOW or BLOCK) and "
+            "report it honestly; never claim a payment succeeded unless "
+            "decision is ALLOW."
+        ),
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "requested_amount_rupees": {
+                    "type": "number",
+                    "description": (
+                        "The amount, in rupees, the customer confirmed for "
+                        "this cart -- from confirm_purchase's "
+                        "approved_amount_rupees. Never invent or estimate "
+                        "this."
+                    ),
+                },
+                "idempotency_ref": {
+                    "type": ["string", "null"],
+                    "description": (
+                        "Optional free-form label for this attempt (e.g. "
+                        "for your own tracking across a retry). Has no "
+                        "effect on which cart or amount is used, and is "
+                        "not the real idempotency mechanism -- that is "
+                        "derived server-side from the cart, never from "
+                        "this value."
+                    ),
+                },
+            },
+            "required": ["requested_amount_rupees", "idempotency_ref"],
             "additionalProperties": False,
         },
     },
@@ -293,6 +359,11 @@ class GetCartArgs(BaseModel):
 
 class ConfirmPurchaseArgs(BaseModel):
     pass
+
+
+class RequestPaymentArgs(BaseModel):
+    requested_amount_rupees: float
+    idempotency_ref: str | None = None
 
 
 def _rupees_to_paise(rupees: float | None) -> int | None:
@@ -470,6 +541,49 @@ def execute_confirm_purchase(
     }
 
 
+def execute_request_payment(
+    conn: psycopg.Connection, raw_args: dict, session_id: str | None = None
+) -> dict:
+    """The ONLY tool with a code path to Razorpay -- and even here, only
+    indirectly: this calls services/payments/service.py's create_payment(),
+    the same function apps/api/routes/payments.py's HTTP handler calls
+    (AD-02's "one door", shared by both callers, not reimplemented here).
+    requested_amount_rupees is converted to paise via the same
+    _rupees_to_paise helper every other tool uses (AD-06's spirit applied
+    to the agent boundary) and passed through as pure comparison input --
+    create_payment()/AgentGuard.evaluate() never treat it as authoritative.
+    The result returned to the model never includes a razorpay_order_id or
+    razorpay_key_id -- neither is secret, but the model has no legitimate
+    reason to see or repeat either, matching this file's "narrow tool
+    result" discipline throughout."""
+    session_id = _require_session(session_id)
+    args = RequestPaymentArgs.model_validate(raw_args)
+
+    result = payments_service.create_payment(
+        conn,
+        session_id=session_id,
+        requested_amount_paise=_rupees_to_paise(args.requested_amount_rupees),
+        idempotency_ref=args.idempotency_ref,
+    )
+
+    if result["decision"] == "ALLOW":
+        return {
+            "decision": "ALLOW",
+            "order_id": result["order_id"],
+            "amount_paise": result["amount_paise"],
+            "amount_rupees": result["amount_paise"] / 100,
+            "currency": result["currency"],
+        }
+    return {
+        "decision": "BLOCK",
+        "checks": result["checks"],
+        "reasons": result["reasons"],
+        "expected_amount_paise": result["expected_amount_paise"],
+        "expected_amount_rupees": result["expected_amount_paise"] / 100,
+        "requested_amount_paise": result["requested_amount_paise"],
+    }
+
+
 _DISPATCH = {
     "search_products": execute_search_products,
     "get_product": execute_get_product,
@@ -478,6 +592,7 @@ _DISPATCH = {
     "remove_from_cart": execute_remove_from_cart,
     "get_cart": execute_get_cart,
     "confirm_purchase": execute_confirm_purchase,
+    "request_payment": execute_request_payment,
 }
 
 

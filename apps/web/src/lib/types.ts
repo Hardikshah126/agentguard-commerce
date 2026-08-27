@@ -80,3 +80,30 @@ export interface Confirmation {
   confirmed_at: string;
   expires_at: string;
 }
+
+/**
+ * Mirrors apps/api/schemas/payments.py's PaymentAllowOut / PaymentBlockOut
+ * -- a discriminated union on `decision`, matching the backend's own
+ * "two shapes, not one" response for POST /payments/create.
+ */
+export interface PaymentAllow {
+  decision: "ALLOW";
+  order_id: string;
+  razorpay_order_id: string;
+  /** Integer paise. Never format directly -- use formatPaiseAsRupees. */
+  amount_paise: number;
+  currency: string;
+  /** Publishable key only -- never the secret. */
+  razorpay_key_id: string;
+}
+
+export interface PaymentBlock {
+  decision: "BLOCK";
+  checks: Record<string, string>;
+  reasons: string[];
+  /** Integer paise. Never format directly -- use formatPaiseAsRupees. */
+  expected_amount_paise: number;
+  requested_amount_paise: number | null;
+}
+
+export type PaymentResult = PaymentAllow | PaymentBlock;

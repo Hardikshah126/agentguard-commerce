@@ -43,6 +43,8 @@ def _handle_cart_errors(fn, *args, **kwargs) -> dict:
         raise HTTPException(status_code=409, detail=str(exc))
     except cart_service.CartItemNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except cart_service.CartNotMutableError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @router.post("/cart", response_model=CartOut)

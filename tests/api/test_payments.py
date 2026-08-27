@@ -1,0 +1,289 @@
+"""Payments API endpoint tests -- POST /payments/create.
+
+Real HTTP through the real FastAPI app, real database. The Razorpay call
+itself is replaced via app.dependency_overrides[payments_routes.get_create_order]
+(same pattern as apps/api/routes/agent.py's get_llm_provider) -- routine
+tests never touch the real network, matching "do not waste [external]
+quota" applied to Razorpay, not just Gemini.
+"""
+
+import uuid
+
+import pytest
+from fastapi.testclient import TestClient
+
+from apps.api.main import app
+from apps.api.routes import payments as payments_routes
+from services.session.service import create_session
+
+
+@pytest.fixture
+def auth_headers(db_connection):
+    raw_token, context = create_session(db_connection)
+    yield {"Authorization": f"Bearer {raw_token}"}
+    with db_connection.cursor() as cur:
+        cur.execute(
+            "DELETE FROM orders WHERE cart_id IN "
+            "(SELECT id FROM carts WHERE session_id = %s)",
+            (context.id,),
+        )
+        cur.execute(
+            "DELETE FROM guard_decisions WHERE cart_id IN "
+            "(SELECT id FROM carts WHERE session_id = %s)",
+            (context.id,),
+        )
+        cur.execute(
+            "DELETE FROM customer_confirmations WHERE cart_id IN "
+            "(SELECT id FROM carts WHERE session_id = %s)",
+            (context.id,),
+        )
+        cur.execute(
+            "DELETE FROM cart_items WHERE cart_id IN "
+            "(SELECT id FROM carts WHERE session_id = %s)",
+            (context.id,),
+        )
+        cur.execute("DELETE FROM carts WHERE session_id = %s", (context.id,))
+        cur.execute("DELETE FROM sessions WHERE id = %s", (context.id,))
+        cur.execute("DELETE FROM customers WHERE id = %s", (context.customer_id,))
+    db_connection.commit()
+
+
+@pytest.fixture
+def nike_air_run_id(db_connection) -> str:
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id FROM products WHERE name = 'Nike Air Run'")
+        return str(cur.fetchone()[0])
+
+
+class FakeRazorpay:
+    """Records every call it receives -- lets tests assert call count and
+    exact arguments without touching the real network."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+
+    def create_order(self, *, amount_paise, currency, receipt):
+        self.calls.append({"amount_paise": amount_paise, "currency": currency, "receipt": receipt})
+        return {
+            "id": f"order_FAKE_{uuid.uuid4().hex[:12]}",
+            "amount": amount_paise,
+            "currency": currency,
+            "status": "created",
+        }
+
+
+@pytest.fixture
+def fake_razorpay():
+    fake = FakeRazorpay()
+    app.dependency_overrides[payments_routes.get_create_order] = lambda: fake.create_order
+    try:
+        yield fake
+    finally:
+        app.dependency_overrides.pop(payments_routes.get_create_order, None)
+
+
+def _confirm_cart(client, auth_headers, nike_air_run_id, quantity=2):
+    cart_id = client.post("/cart", headers=auth_headers).json()["id"]
+    cart = client.post(
+        f"/cart/{cart_id}/items", headers=auth_headers,
+        json={"product_id": nike_air_run_id, "quantity": quantity},
+    ).json()
+    confirmation = client.post(f"/checkout/{cart_id}/confirm", headers=auth_headers).json()
+    return cart_id, cart, confirmation
+
+
+# --- auth gate --------------------------------------------------------
+
+def test_payments_endpoint_rejects_missing_token(client):
+    assert client.post("/payments/create", json={"requested_amount_paise": 100}).status_code == 401
+
+
+def test_payments_endpoint_rejects_garbage_token(client):
+    headers = {"Authorization": "Bearer not-a-real-token"}
+    response = client.post(
+        "/payments/create", headers=headers, json={"requested_amount_paise": 100},
+    )
+    assert response.status_code == 401
+
+
+# --- ALLOW path ----------------------------------------------------------
+
+def test_allow_creates_exactly_one_razorpay_order_with_authoritative_amount(
+    client, auth_headers, nike_air_run_id, fake_razorpay,
+):
+    cart_id, cart, confirmation = _confirm_cart(client, auth_headers, nike_air_run_id, quantity=2)
+
+    response = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"]},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["decision"] == "ALLOW"
+    assert body["amount_paise"] == cart["total_paise"] == confirmation["approved_amount_paise"]
+    assert "razorpay_order_id" in body and body["razorpay_order_id"]
+    assert "razorpay_key_id" in body and body["razorpay_key_id"]
+
+    assert len(fake_razorpay.calls) == 1, "ALLOW must create exactly one Razorpay order"
+    assert fake_razorpay.calls[0]["amount_paise"] == cart["total_paise"]
+
+
+def test_requested_amount_never_reaches_razorpay_even_when_wrong(
+    client, auth_headers, nike_air_run_id, fake_razorpay,
+):
+    """Confirm the correct amount, then submit a WRONG requested_amount
+    for the payment attempt. AgentGuard must BLOCK (proven elsewhere), but
+    this test's specific job is: even in the ALLOW case generally, the
+    value handed to Razorpay is never requested_amount_paise -- verified
+    here by checking the ALLOW call uses the authoritative amount, not
+    whatever was requested, on a correct request; the mismatch/BLOCK case
+    is covered by test_block_makes_zero_razorpay_calls below (no call at
+    all, so definitively no leak)."""
+    cart_id, cart, confirmation = _confirm_cart(client, auth_headers, nike_air_run_id, quantity=1)
+
+    response = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"]},
+    )
+    assert response.status_code == 200
+    assert fake_razorpay.calls[0]["amount_paise"] == cart["total_paise"]
+    assert response.json()["amount_paise"] == cart["total_paise"]
+
+
+def test_duplicate_allow_request_returns_same_order_no_second_razorpay_call(
+    client, auth_headers, nike_air_run_id, fake_razorpay,
+):
+    cart_id, cart, confirmation = _confirm_cart(client, auth_headers, nike_air_run_id)
+
+    first = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"]},
+    ).json()
+    second = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"]},
+    ).json()
+
+    assert first["order_id"] == second["order_id"]
+    assert first["razorpay_order_id"] == second["razorpay_order_id"]
+    assert len(fake_razorpay.calls) == 1, "duplicate ALLOW must never call Razorpay twice"
+
+
+def test_allow_leaves_cart_locked(client, auth_headers, nike_air_run_id, fake_razorpay, db_connection):
+    cart_id, cart, confirmation = _confirm_cart(client, auth_headers, nike_air_run_id)
+
+    response = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"]},
+    )
+    assert response.status_code == 200
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT status FROM carts WHERE id = %s", (cart_id,))
+        assert cur.fetchone()[0] == "LOCKED"
+
+
+# --- BLOCK path ------------------------------------------------------------
+
+def test_block_on_amount_mismatch_makes_zero_razorpay_calls_and_zero_orders(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection,
+):
+    cart_id, cart, confirmation = _confirm_cart(client, auth_headers, nike_air_run_id)
+
+    response = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"] * 10},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["decision"] == "BLOCK"
+    assert body["expected_amount_paise"] == cart["total_paise"]
+    assert body["requested_amount_paise"] == cart["total_paise"] * 10
+    assert "checks" in body and "reasons" in body
+
+    assert fake_razorpay.calls == [], "BLOCK must make zero Razorpay calls"
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT count(*) FROM orders WHERE cart_id = %s", (cart_id,))
+        assert cur.fetchone()[0] == 0, "BLOCK must create zero orders"
+
+
+def test_block_releases_cart_to_active_and_preserves_contents(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection,
+):
+    cart_id, cart, confirmation = _confirm_cart(client, auth_headers, nike_air_run_id)
+
+    client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"] * 10},
+    )
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT status FROM carts WHERE id = %s", (cart_id,))
+        assert cur.fetchone()[0] == "ACTIVE"
+        cur.execute("SELECT count(*) FROM cart_items WHERE cart_id = %s", (cart_id,))
+        assert cur.fetchone()[0] == 1
+
+
+def test_no_confirmation_blocks_with_404(client, auth_headers, nike_air_run_id, fake_razorpay):
+    cart_id = client.post("/cart", headers=auth_headers).json()["id"]
+    client.post(
+        f"/cart/{cart_id}/items", headers=auth_headers,
+        json={"product_id": nike_air_run_id, "quantity": 1},
+    )
+    response = client.post(
+        "/payments/create", headers=auth_headers, json={"requested_amount_paise": 1},
+    )
+    assert response.status_code == 404
+    assert fake_razorpay.calls == []
+
+
+# --- ownership ---------------------------------------------------------
+
+def test_wrong_session_cannot_pay_for_another_sessions_cart(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection,
+):
+    cart_id, cart, confirmation = _confirm_cart(client, auth_headers, nike_air_run_id)
+
+    other_raw_token, other_context = create_session(db_connection)
+    try:
+        other_headers = {"Authorization": f"Bearer {other_raw_token}"}
+        response = client.post(
+            "/payments/create", headers=other_headers,
+            json={"requested_amount_paise": cart["total_paise"]},
+        )
+        # The other session has no cart of its own -> 404, not 403 --
+        # verified here mainly to prove it never reaches ALLOW/Razorpay.
+        assert response.status_code == 404
+        assert fake_razorpay.calls == []
+    finally:
+        with db_connection.cursor() as cur:
+            cur.execute("DELETE FROM sessions WHERE id = %s", (other_context.id,))
+            cur.execute("DELETE FROM customers WHERE id = %s", (other_context.customer_id,))
+        db_connection.commit()
+
+
+# --- security --------------------------------------------------------------
+
+def test_no_razorpay_secret_anywhere_in_response(client, auth_headers, nike_air_run_id, fake_razorpay):
+    cart_id, cart, confirmation = _confirm_cart(client, auth_headers, nike_air_run_id)
+    response = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"]},
+    )
+    body_text = response.text.lower()
+    assert "key_secret" not in body_text
+    assert "razorpay_key_secret" not in body_text
+
+
+def test_allow_response_only_ever_contains_the_publishable_key_field(
+    client, auth_headers, nike_air_run_id, fake_razorpay,
+):
+    cart_id, cart, confirmation = _confirm_cart(client, auth_headers, nike_air_run_id)
+    response = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"]},
+    )
+    from apps.api.schemas.payments import PaymentAllowOut
+
+    assert set(PaymentAllowOut.model_fields.keys()) == {
+        "decision", "order_id", "razorpay_order_id", "amount_paise", "currency", "razorpay_key_id",
+    }

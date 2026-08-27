@@ -44,6 +44,10 @@ class CartItemNotFoundError(Exception):
     pass
 
 
+class CartNotMutableError(Exception):
+    pass
+
+
 def _get_default_merchant_id(conn: psycopg.Connection) -> str:
     with conn.cursor() as cur:
         cur.execute("SELECT id FROM merchants ORDER BY created_at LIMIT 1")
@@ -53,7 +57,9 @@ def _get_default_merchant_id(conn: psycopg.Connection) -> str:
     return str(row[0])
 
 
-def _get_owned_cart_or_raise(conn: psycopg.Connection, cart_id: str, session_id: str) -> dict:
+def _get_owned_cart_or_raise(
+    conn: psycopg.Connection, cart_id: str, session_id: str, *, require_active: bool = False,
+) -> dict:
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute("SELECT * FROM carts WHERE id = %s", (cart_id,))
         cart = cur.fetchone()
@@ -61,6 +67,18 @@ def _get_owned_cart_or_raise(conn: psycopg.Connection, cart_id: str, session_id:
         raise CartNotFoundError(f"no such cart: {cart_id}")
     if str(cart["session_id"]) != str(session_id):
         raise CartOwnershipError("this cart does not belong to the current session")
+    # require_active=True is only for cart_items MUTATIONS (add_item/
+    # remove_item), not reads (get_cart must still work on a LOCKED cart --
+    # a customer can view a cart with a payment in flight). Day 6 is what
+    # first makes carts.status ever become anything but ACTIVE
+    # (apps/api/routes/payments.py locks a cart before evaluating it) --
+    # without this check, that lock would be purely cosmetic, since
+    # nothing would stop a concurrent add_to_cart from mutating the exact
+    # cart AgentGuard is mid-evaluation on (data-model.md's stated purpose
+    # for LOCKED: "prevents a concurrent mutation racing an in-progress
+    # checkout attempt").
+    if require_active and cart["status"] != "ACTIVE":
+        raise CartNotMutableError(f"cart is not mutable (status={cart['status']})")
     return cart
 
 
@@ -274,6 +292,27 @@ def get_active_cart(conn: psycopg.Connection, session_id: str) -> dict | None:
     return get_cart(conn, cart_id, session_id)
 
 
+def get_current_cart(conn: psycopg.Connection, session_id: str) -> dict | None:
+    """Like get_active_cart, but also finds a LOCKED cart (a payment
+    attempt currently in flight or already decided for it) -- not just
+    ACTIVE. Read-only, never creates one. Day 6:
+    services/payments/service.py needs this specifically so a duplicate/
+    retried POST /payments/create request can still find the SAME cart
+    after the original request already locked it; get_active_cart's
+    ACTIVE-only filter would otherwise make a locked cart briefly
+    invisible to its own duplicate requests."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT id FROM carts WHERE session_id = %s AND status IN ('ACTIVE', 'LOCKED') "
+            "ORDER BY created_at DESC LIMIT 1",
+            (session_id,),
+        )
+        row = cur.fetchone()
+    if row is None:
+        return None
+    return get_cart(conn, str(row["id"]), session_id)
+
+
 def create_cart(conn: psycopg.Connection, session_id: str) -> dict:
     """Get-or-create: returns the session's existing ACTIVE cart if one
     exists, else creates a new empty one. A session has at most one active
@@ -320,7 +359,7 @@ def add_item(
     variant_json = variant if variant else {}
 
     try:
-        _get_owned_cart_or_raise(conn, cart_id, session_id)
+        _get_owned_cart_or_raise(conn, cart_id, session_id, require_active=True)
 
         with conn.cursor() as cur:
             # FOR UPDATE: a consistent stock read for this transaction,
@@ -404,7 +443,7 @@ def remove_item(
     conn: psycopg.Connection, *, cart_id: str, session_id: str, item_id: str
 ) -> dict:
     try:
-        _get_owned_cart_or_raise(conn, cart_id, session_id)
+        _get_owned_cart_or_raise(conn, cart_id, session_id, require_active=True)
 
         with conn.cursor() as cur:
             cur.execute(

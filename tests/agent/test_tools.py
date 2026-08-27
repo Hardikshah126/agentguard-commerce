@@ -17,6 +17,7 @@ from services.agent.tools import (
     execute_get_product,
     execute_recommend_products,
     execute_remove_from_cart,
+    execute_request_payment,
     execute_search_products,
     execute_tool,
 )
@@ -32,6 +33,16 @@ def cart_session_id(db_connection):
     _, context = create_session(db_connection)
     yield context.id
     with db_connection.cursor() as cur:
+        cur.execute(
+            "DELETE FROM orders WHERE cart_id IN "
+            "(SELECT id FROM carts WHERE session_id = %s)",
+            (context.id,),
+        )
+        cur.execute(
+            "DELETE FROM guard_decisions WHERE cart_id IN "
+            "(SELECT id FROM carts WHERE session_id = %s)",
+            (context.id,),
+        )
         cur.execute(
             "DELETE FROM customer_confirmations WHERE cart_id IN "
             "(SELECT id FROM carts WHERE session_id = %s)",
@@ -57,32 +68,51 @@ FORBIDDEN_PROPERTY_NAMES = {
 
 # --- Schema safety: what the model is even allowed to send ---------------
 
-def test_exactly_the_expected_seven_tools_are_defined():
+def test_exactly_the_expected_eight_tools_are_defined():
     assert TOOL_NAMES == {
         "search_products", "get_product", "recommend_products",
         "add_to_cart", "remove_from_cart", "get_cart", "confirm_purchase",
+        "request_payment",
     }
 
 
-def test_no_payment_or_agentguard_tool_exists():
-    """Day 5 scope rule, checked structurally: request_payment/
-    initiate_checkout/AgentGuard/Razorpay tools must not exist -- Day 5
-    adds confirm_purchase only. See services/checkout/service.py's
-    docstring for why checkout initiation deliberately has no AI tool."""
+def test_no_agentguard_or_checkout_initiation_tool_exists():
+    """Day 6 scope rule, checked structurally: there is no "/guard/evaluate"
+    tool (AgentGuard is reached only as a side effect of request_payment,
+    never directly -- AD-01/AD-02) and no tool that can call
+    POST /checkout/{cart_id}/initiate (see services/checkout/service.py's
+    docstring for why checkout initiation deliberately has no AI tool)."""
     forbidden_tool_names = {
-        "checkout", "request_payment", "create_checkout", "initiate_checkout",
-        "pay", "process_payment", "agentguard_evaluate",
+        "checkout", "create_checkout", "initiate_checkout",
+        "pay", "process_payment", "agentguard_evaluate", "guard_evaluate",
     }
     assert not (TOOL_NAMES & forbidden_tool_names)
 
 
-@pytest.mark.parametrize("tool", TOOLS, ids=lambda t: t["name"])
+@pytest.mark.parametrize(
+    "tool", [t for t in TOOLS if t["name"] != "request_payment"], ids=lambda t: t["name"],
+)
 def test_no_tool_schema_accepts_a_price_amount_or_credential_field(tool):
     properties = set(tool["input_schema"]["properties"].keys())
     forbidden_present = properties & FORBIDDEN_PROPERTY_NAMES
     assert not forbidden_present, (
         f"{tool['name']} accepts forbidden field(s): {forbidden_present}"
     )
+
+
+def test_request_payment_is_the_one_documented_exception_with_no_price_or_credential_field():
+    """request_payment is deliberately excluded from the blanket check
+    above -- AD-03 requires it to keep an amount argument for the
+    mandatory failure demo (Rs 5,098 approved vs Rs 50,980 requested).
+    This test asserts the narrower, correct property instead: no price/
+    stock/currency/cart_id/session_id/credential field, and exactly one
+    amount-shaped field, whose value this test elsewhere proves is never
+    authoritative."""
+    request_payment_tool = next(t for t in TOOLS if t["name"] == "request_payment")
+    properties = set(request_payment_tool["input_schema"]["properties"].keys())
+    assert properties == {"requested_amount_rupees", "idempotency_ref"}
+    non_amount_forbidden = FORBIDDEN_PROPERTY_NAMES - {"amount", "amount_paise"}
+    assert not (properties & non_amount_forbidden)
 
 
 @pytest.mark.parametrize("tool", TOOLS, ids=lambda t: t["name"])
@@ -96,21 +126,31 @@ def test_get_product_schema_accepts_only_a_product_id():
     assert set(get_product_tool["input_schema"]["properties"].keys()) == {"product_id"}
 
 
-@pytest.mark.parametrize("service_dir", ["agent", "cart", "checkout"])
+@pytest.mark.parametrize("service_dir", ["agent", "cart", "checkout", "agentguard"])
 def test_module_has_no_code_path_to_razorpay(service_dir):
-    """Grep-based: services/agent, services/cart, AND services/checkout
-    (Day 5's new financially-adjacent surface -- the AI tools now reach
-    real confirmation writes) must have no actual import of the Razorpay
-    SDK, the payments module, or a Razorpay credential field -- not just
-    "doesn't call it today." This checks concrete code patterns, not
-    prose: several docstrings in these packages legitimately explain the
-    boundary by naming "Razorpay", which is fine and expected."""
+    """Grep-based: services/cart and services/checkout must have NO
+    payments involvement at all. services/agent is different as of Day 6
+    -- request_payment legitimately calls services/payments/service.py's
+    create_payment() (the same function apps/api/routes/payments.py's
+    HTTP handler calls; AD-02's "one door"), so a blanket "no
+    services.payments import" ban no longer holds there. What still must
+    hold, and is checked here, is the load-bearing part of the security
+    property (docs/security.md section 3): services/agent never imports
+    the raw Razorpay SDK, never references the secret credential, and
+    never reaches into services.payments.razorpay_client (the one
+    submodule that actually holds the secret) directly -- it only ever
+    crosses the create_payment() boundary, which runs entirely
+    server-side and returns no credential. This checks concrete code
+    patterns, not prose: several docstrings in these packages legitimately
+    explain the boundary by naming "Razorpay", which is fine and
+    expected."""
     import pathlib
 
-    forbidden_code_patterns = [
+    # Whole-file patterns: never appear anywhere in these packages, code or
+    # prose (no docstring in this codebase happens to need these literal
+    # strings to explain the boundary).
+    always_forbidden = [
         "import razorpay",
-        "from services.payments",
-        "from services import payments",
         "razorpay_key_secret",
         "RAZORPAY_KEY_SECRET",
         "razorpay.Client",
@@ -119,8 +159,57 @@ def test_module_has_no_code_path_to_razorpay(service_dir):
     target_dir = pathlib.Path(__file__).resolve().parents[2] / "services" / service_dir
     for path in target_dir.glob("*.py"):
         content = path.read_text(encoding="utf-8")
-        for pattern in forbidden_code_patterns:
+        for pattern in always_forbidden:
             assert pattern not in content, f"{path} contains forbidden pattern: {pattern}"
+
+    # Import-line patterns: checked only against actual `import`/`from`
+    # statement lines, not whole-file content -- this module's own
+    # docstrings legitimately name "services.payments.razorpay_client" in
+    # prose to explain exactly this boundary, which must not trip a
+    # whole-file substring check.
+    import_lines = [
+        line.strip() for path in target_dir.glob("*.py")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith(("import ", "from "))
+    ]
+    if service_dir == "agent":
+        # May import services.payments.service (create_payment -- the
+        # gated, single-door orchestration function); must never import
+        # services.payments.razorpay_client (the submodule that actually
+        # holds the secret) or services.payments as a whole.
+        for line in import_lines:
+            if "services.payments" in line or "services import payments" in line:
+                assert "razorpay_client" not in line, f"forbidden import: {line}"
+                assert "service" in line, f"unexpected services.payments import shape: {line}"
+    else:
+        for line in import_lines:
+            assert "services.payments" not in line, f"forbidden import: {line}"
+            assert not (
+                "services" in line and "import payments" in line
+            ), f"forbidden import: {line}"
+
+
+def test_agent_module_imports_only_the_payments_orchestration_function():
+    """Precise version of the property above, scoped to tools.py alone:
+    it may import services.payments.service (create_payment), but nothing
+    else from services.payments, and never services.payments.razorpay_client."""
+    import pathlib
+
+    tools_path = (
+        pathlib.Path(__file__).resolve().parents[2] / "services" / "agent" / "tools.py"
+    )
+    import_lines = [
+        line.strip() for line in tools_path.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith(("import ", "from "))
+    ]
+    payments_import_lines = [
+        line for line in import_lines
+        if "services.payments" in line or "services import payments" in line
+    ]
+    assert payments_import_lines, "expected tools.py to import services.payments.service somewhere"
+    for line in payments_import_lines:
+        assert "razorpay_client" not in line
+        assert "service" in line
 
 
 # --- Tool execution returns real, authoritative catalog data -------------
@@ -261,7 +350,7 @@ def test_execute_tool_returns_error_not_crash_on_invalid_argument_types():
 
 def test_execute_tool_rejects_unknown_tool_name(db_connection):
     with pytest.raises(ValueError):
-        execute_tool("request_payment", {"product_id": "x"}, db_connection)
+        execute_tool("guard_evaluate", {"product_id": "x"}, db_connection)
 
 
 # --- Cart tools: real, authoritative, session-scoped ----------------------
@@ -486,3 +575,86 @@ def test_cart_tools_cannot_reach_a_different_sessions_cart(db_connection, cart_s
             cur.execute("DELETE FROM sessions WHERE id = %s", (other_context.id,))
             cur.execute("DELETE FROM customers WHERE id = %s", (other_context.customer_id,))
         db_connection.commit()
+
+
+# --- Day 6: request_payment tool ------------------------------------------
+
+def test_request_payment_tool_blocks_on_amount_mismatch(db_connection, cart_session_id):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id FROM products WHERE name = 'Nike Air Run'")
+        (product_id,) = cur.fetchone()
+
+    added = execute_add_to_cart(
+        db_connection, {"product_id": str(product_id), "size": None, "quantity": 1}, cart_session_id,
+    )
+    execute_confirm_purchase(db_connection, {}, cart_session_id)
+
+    wrong_rupees = (added["total_paise"] * 10) / 100
+    result = execute_request_payment(
+        db_connection, {"requested_amount_rupees": wrong_rupees, "idempotency_ref": None},
+        cart_session_id,
+    )
+
+    assert "error" not in result
+    assert result["decision"] == "BLOCK"
+    assert result["checks"]["cart_integrity"] == "FAIL"
+    assert result["expected_amount_paise"] == added["total_paise"]
+    # No credential, no raw Razorpay object, ever reaches the model.
+    assert "razorpay_key_id" not in result
+    assert "razorpay_order_id" not in result
+
+
+def test_request_payment_tool_succeeds_with_the_correct_amount(db_connection, cart_session_id, monkeypatch):
+    from services.payments import service as payments_service
+
+    fake_order = {"id": "order_test_fake", "amount": None, "currency": "INR", "status": "created"}
+
+    def fake_create_order(*, amount_paise, currency, receipt):
+        fake_order["amount"] = amount_paise
+        return dict(fake_order)
+
+    monkeypatch.setattr(payments_service.razorpay_client, "create_order", fake_create_order)
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id FROM products WHERE name = 'Nike Air Run'")
+        (product_id,) = cur.fetchone()
+
+    added = execute_add_to_cart(
+        db_connection, {"product_id": str(product_id), "size": None, "quantity": 1}, cart_session_id,
+    )
+    execute_confirm_purchase(db_connection, {}, cart_session_id)
+
+    correct_rupees = added["total_paise"] / 100
+    result = execute_request_payment(
+        db_connection, {"requested_amount_rupees": correct_rupees, "idempotency_ref": "my-ref"},
+        cart_session_id,
+    )
+
+    assert "error" not in result
+    assert result["decision"] == "ALLOW"
+    assert result["amount_paise"] == added["total_paise"]
+    assert result["amount_rupees"] == added["total_paise"] / 100
+    assert "razorpay_key_id" not in result
+    assert "razorpay_order_id" not in result
+
+
+def test_request_payment_tool_requires_a_session():
+    result = execute_tool(
+        "request_payment", {"requested_amount_rupees": 100.0, "idempotency_ref": None}, None, None,
+    )
+    assert "error" in result
+
+
+def test_request_payment_tool_without_a_confirmation_fails_gracefully(db_connection, cart_session_id):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id FROM products WHERE name = 'Nike Air Run'")
+        (product_id,) = cur.fetchone()
+    execute_add_to_cart(
+        db_connection, {"product_id": str(product_id), "size": None, "quantity": 1}, cart_session_id,
+    )
+    # No confirm_purchase call -- no confirmation exists yet.
+    result = execute_tool(
+        "request_payment", {"requested_amount_rupees": 100.0, "idempotency_ref": None},
+        db_connection, cart_session_id,
+    )
+    assert "error" in result
