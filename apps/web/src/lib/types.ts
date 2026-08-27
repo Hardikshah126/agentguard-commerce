@@ -65,3 +65,18 @@ export interface Cart {
   items: CartItem[];
   upsell: UpsellCandidate[];
 }
+
+/** Mirrors apps/api/schemas/checkout.py's ConfirmationOut. */
+export interface Confirmation {
+  id: string;
+  cart_id: string;
+  cart_version: number;
+  customer_id: string;
+  session_id: string;
+  /** Integer paise. Never format directly -- use formatPaiseAsRupees. */
+  approved_amount_paise: number;
+  currency: string;
+  status: string;
+  confirmed_at: string;
+  expires_at: string;
+}

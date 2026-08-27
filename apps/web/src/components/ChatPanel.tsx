@@ -3,6 +3,7 @@
 import { useState } from "react";
 
 import { CartPanel } from "@/components/CartPanel";
+import { ConfirmationPanel } from "@/components/ConfirmationPanel";
 import { ProductCard } from "@/components/ProductCard";
 import type { Cart, Product } from "@/lib/types";
 
@@ -182,6 +183,10 @@ export function ChatPanel() {
 
       {cart && (
         <CartPanel cart={cart} onRemoveItem={removeItem} removingItemId={removingItemId} />
+      )}
+
+      {cart && cart.items.length > 0 && (
+        <ConfirmationPanel cart={cart} sessionToken={sessionToken} />
       )}
     </div>
   );

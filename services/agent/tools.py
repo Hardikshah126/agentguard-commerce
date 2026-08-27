@@ -1,16 +1,19 @@
 """The agent's tool surface: schemas, argument validation, and execution.
 
-Six tools: search_products, get_product, recommend_products (Day 3, read-
-only, catalog-backed) plus add_to_cart, remove_from_cart, get_cart (Day 4,
-cart-backed). Every schema is deliberately narrow -- none of them accept a
-price, amount, stock value, currency override, or any field that could let
-the model assert a fact instead of look one up. This is the mechanism
-behind docs/architecture.md section 4 ("no tool the agent can call accepts
-a price, discount, or authoritative amount argument") and PRD rule #2
+Seven tools: search_products, get_product, recommend_products (Day 3,
+read-only, catalog-backed); add_to_cart, remove_from_cart, get_cart
+(Day 4, cart-backed); confirm_purchase (Day 5, checkout-backed). Every
+schema is deliberately narrow -- none of them accept a price, amount,
+stock value, currency override, or any field that could let the model
+assert a fact instead of look one up. This is the mechanism behind
+docs/architecture.md section 4 ("no tool the agent can call accepts a
+price, discount, or authoritative amount argument") and PRD rule #2
 ("never invent prices") -- enforced by what the schema will even accept,
-not by asking the model nicely in a system prompt. The cart tools extend
-that exact discipline; see add_to_cart's schema below -- there is no price/
-total/currency field to even attempt to populate.
+not by asking the model nicely in a system prompt. confirm_purchase
+extends that discipline the furthest: it takes NO arguments at all, so
+there is no field of any kind for the model to populate, correctly or
+otherwise -- it can only ever confirm the current session's current cart,
+exactly as it stands in the database at call time.
 
 Two independent layers keep this narrow, on purpose:
   1. `strict: true` + `additionalProperties: false` on every tool schema
@@ -22,17 +25,24 @@ Two independent layers keep this narrow, on purpose:
      in code, not by convention.
 
 The catalog tools only ever call services/catalog/search.py's read-only
-functions. The cart tools only ever call services/cart/service.py, which
-enforces cart ownership against the authenticated session itself (see that
-module's docstring) -- there is no cart_id or session_id argument on any
-cart tool schema for the model to supply or forge; the session comes from
-server-side auth state (execute_tool's session_id parameter), never from
-model-controlled input. Nothing here writes to `products`, and nothing
-here imports anything from services/payments or the Razorpay client.
+functions. The cart tools only ever call services/cart/service.py.
+confirm_purchase only ever calls services/checkout/service.py's
+create_confirmation -- never initiate_checkout (see that module's
+docstring for why checkout initiation deliberately has no AI tool at all:
+architecture.md's own tool surface only documents a confirmation-creation
+tool at this stage, not a separate "check readiness" tool, and there is no
+payment tool yet for a readiness check to lead into). All of these enforce
+cart/confirmation ownership against the authenticated session itself (see
+each module's docstring) -- there is no cart_id or session_id argument on
+any tool schema in this file for the model to supply or forge; the session
+comes from server-side auth state (execute_tool's session_id parameter),
+never from model-controlled input. Nothing here writes to `products`, and
+nothing here imports anything from services/payments or the Razorpay
+client.
 
-Still explicitly NOT here, per docs/implementation-plan.md's Day 4 scope:
-checkout, confirm_purchase, request_payment, any Razorpay or AgentGuard
-tool.
+Still explicitly NOT here, per docs/implementation-plan.md's Day 5 scope:
+request_payment, any Razorpay or AgentGuard tool, and no tool that can
+call POST /checkout/{cart_id}/initiate.
 """
 
 import uuid
@@ -42,6 +52,7 @@ from pydantic import BaseModel
 
 from services.cart import service as cart_service
 from services.catalog import search as catalog_search
+from services.checkout import service as checkout_service
 
 TOOLS: list[dict] = [
     {
@@ -211,6 +222,32 @@ TOOLS: list[dict] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "confirm_purchase",
+        "description": (
+            "Record the customer's explicit confirmation to buy exactly "
+            "what is currently in their cart, at its current authoritative "
+            "total. Only call this after the customer has clearly and "
+            "unambiguously agreed to purchase right now -- a plain 'buy "
+            "it', 'yes', or similar reply to YOUR direct question of "
+            "whether they want to confirm counts; an ambiguous or off-topic "
+            "reply does not. This takes no arguments: it always confirms "
+            "the current session's current cart, exactly as it stands in "
+            "the database -- there is no way to confirm a different amount "
+            "or a different cart. This does not charge the customer and "
+            "does not call any payment provider -- no payment capability "
+            "exists yet. After calling this, tell the customer their order "
+            "is confirmed and awaiting payment; never say the payment "
+            "itself has been made or processed."
+        ),
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 TOOL_NAMES = {tool["name"] for tool in TOOLS}
@@ -251,6 +288,10 @@ class RemoveFromCartArgs(BaseModel):
 
 
 class GetCartArgs(BaseModel):
+    pass
+
+
+class ConfirmPurchaseArgs(BaseModel):
     pass
 
 
@@ -399,6 +440,36 @@ def execute_get_cart(
     return cart_service.get_cart(conn, cart["id"], session_id)
 
 
+def execute_confirm_purchase(
+    conn: psycopg.Connection, raw_args: dict, session_id: str | None = None
+) -> dict:
+    session_id = _require_session(session_id)
+    ConfirmPurchaseArgs.model_validate(raw_args)
+
+    # get_active_cart, not create_cart: confirming must never silently
+    # spin up a fresh empty cart just to immediately reject it as empty --
+    # "nothing to confirm yet" is a clearer, more direct tool error than
+    # routing through CartEmptyError for a cart that only exists because
+    # this call itself created it.
+    cart = cart_service.get_active_cart(conn, session_id)
+    if cart is None:
+        return {"error": "there is nothing in the cart to confirm yet"}
+
+    confirmation = checkout_service.create_confirmation(
+        conn, cart_id=cart["id"], session_id=session_id,
+    )
+    return {
+        "confirmation_id": confirmation["id"],
+        "cart_id": confirmation["cart_id"],
+        "cart_version": confirmation["cart_version"],
+        "approved_amount_paise": confirmation["approved_amount_paise"],
+        "approved_amount_rupees": confirmation["approved_amount_paise"] / 100,
+        "currency": confirmation["currency"],
+        "status": confirmation["status"],
+        "expires_at": confirmation["expires_at"].isoformat(),
+    }
+
+
 _DISPATCH = {
     "search_products": execute_search_products,
     "get_product": execute_get_product,
@@ -406,6 +477,7 @@ _DISPATCH = {
     "add_to_cart": execute_add_to_cart,
     "remove_from_cart": execute_remove_from_cart,
     "get_cart": execute_get_cart,
+    "confirm_purchase": execute_confirm_purchase,
 }
 
 
@@ -414,16 +486,16 @@ def execute_tool(
 ) -> dict:
     """Single dispatch point. Raises ValueError for any tool name outside
     TOOL_NAMES -- there is no path from here to any tool this module
-    doesn't define (no checkout, no payment tool exists to even
+    doesn't define (no request_payment, no payment tool exists to even
     accidentally dispatch to).
 
     `session_id` is supplied by the caller (services/agent/orchestrator.py,
     itself sourced from apps/api/routes/agent.py's auth resolution) --
     never by the model. The three catalog tools ignore it entirely; the
-    three cart tools require it to resolve "the current session's cart",
-    which is the only cart any cart tool can ever act on -- there is no
-    argument on any cart tool schema through which a cart_id or
-    session_id could be supplied instead."""
+    three cart tools and confirm_purchase require it to resolve "the
+    current session's cart", which is the only cart any of them can ever
+    act on -- there is no argument on any of their schemas through which a
+    cart_id or session_id could be supplied instead."""
     handler = _DISPATCH.get(name)
     if handler is None:
         raise ValueError(f"Unknown tool: {name}")

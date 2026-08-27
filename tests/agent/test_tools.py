@@ -12,6 +12,7 @@ from services.agent.tools import (
     TOOL_NAMES,
     TOOLS,
     execute_add_to_cart,
+    execute_confirm_purchase,
     execute_get_cart,
     execute_get_product,
     execute_recommend_products,
@@ -19,6 +20,7 @@ from services.agent.tools import (
     execute_search_products,
     execute_tool,
 )
+from services.checkout import service as checkout_service
 from services.session.service import create_session
 
 
@@ -30,6 +32,11 @@ def cart_session_id(db_connection):
     _, context = create_session(db_connection)
     yield context.id
     with db_connection.cursor() as cur:
+        cur.execute(
+            "DELETE FROM customer_confirmations WHERE cart_id IN "
+            "(SELECT id FROM carts WHERE session_id = %s)",
+            (context.id,),
+        )
         cur.execute(
             "DELETE FROM cart_items WHERE cart_id IN "
             "(SELECT id FROM carts WHERE session_id = %s)",
@@ -50,18 +57,20 @@ FORBIDDEN_PROPERTY_NAMES = {
 
 # --- Schema safety: what the model is even allowed to send ---------------
 
-def test_exactly_the_expected_six_tools_are_defined():
+def test_exactly_the_expected_seven_tools_are_defined():
     assert TOOL_NAMES == {
         "search_products", "get_product", "recommend_products",
-        "add_to_cart", "remove_from_cart", "get_cart",
+        "add_to_cart", "remove_from_cart", "get_cart", "confirm_purchase",
     }
 
 
-def test_no_checkout_or_payment_tool_exists():
-    """Day 4 scope rule, checked structurally: checkout/confirm_purchase/
-    request_payment/AgentGuard/Razorpay tools must not exist yet."""
+def test_no_payment_or_agentguard_tool_exists():
+    """Day 5 scope rule, checked structurally: request_payment/
+    initiate_checkout/AgentGuard/Razorpay tools must not exist -- Day 5
+    adds confirm_purchase only. See services/checkout/service.py's
+    docstring for why checkout initiation deliberately has no AI tool."""
     forbidden_tool_names = {
-        "checkout", "confirm_purchase", "request_payment", "create_checkout",
+        "checkout", "request_payment", "create_checkout", "initiate_checkout",
         "pay", "process_payment", "agentguard_evaluate",
     }
     assert not (TOOL_NAMES & forbidden_tool_names)
@@ -87,15 +96,15 @@ def test_get_product_schema_accepts_only_a_product_id():
     assert set(get_product_tool["input_schema"]["properties"].keys()) == {"product_id"}
 
 
-@pytest.mark.parametrize("service_dir", ["agent", "cart"])
+@pytest.mark.parametrize("service_dir", ["agent", "cart", "checkout"])
 def test_module_has_no_code_path_to_razorpay(service_dir):
-    """Grep-based: services/agent AND services/cart (Day 4's new
-    financially-adjacent surface -- the AI tools now reach real cart
-    writes) must have no actual import of the Razorpay SDK, the payments
-    module, or a Razorpay credential field -- not just "doesn't call it
-    today." This checks concrete code patterns, not prose: several
-    docstrings in these packages legitimately explain the boundary by
-    naming "Razorpay", which is fine and expected."""
+    """Grep-based: services/agent, services/cart, AND services/checkout
+    (Day 5's new financially-adjacent surface -- the AI tools now reach
+    real confirmation writes) must have no actual import of the Razorpay
+    SDK, the payments module, or a Razorpay credential field -- not just
+    "doesn't call it today." This checks concrete code patterns, not
+    prose: several docstrings in these packages legitimately explain the
+    boundary by naming "Razorpay", which is fine and expected."""
     import pathlib
 
     forbidden_code_patterns = [
@@ -371,6 +380,81 @@ def test_cart_tool_execution_never_modifies_product_price_or_stock(db_connection
         cur.execute("SELECT count(*), sum(price_paise), sum(stock) FROM products")
         after = cur.fetchone()
     assert before == after
+
+
+def test_confirm_purchase_tool_takes_no_arguments():
+    """Structural: the model has literally nothing to populate -- no
+    cart_id, no amount, nothing. It can only ever confirm the current
+    session's current cart."""
+    confirm_tool = next(t for t in TOOLS if t["name"] == "confirm_purchase")
+    assert confirm_tool["input_schema"]["properties"] == {}
+    assert confirm_tool["input_schema"]["required"] == []
+
+
+def test_confirm_purchase_tool_creates_a_real_confirmation(db_connection, cart_session_id):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id, price_paise FROM products WHERE name = 'Nike Air Run'")
+        product_id, price = cur.fetchone()
+
+    execute_add_to_cart(
+        db_connection, {"product_id": str(product_id), "size": None, "quantity": 2}, cart_session_id,
+    )
+    result = execute_confirm_purchase(db_connection, {}, cart_session_id)
+
+    assert "error" not in result
+    assert result["status"] == "ACTIVE"
+    assert result["approved_amount_paise"] == price * 2 == 899_800
+    assert result["approved_amount_rupees"] == 8998.0
+
+    confirmation = checkout_service.get_active_confirmation(db_connection, result["cart_id"])
+    assert confirmation is not None
+    assert confirmation["id"] == result["confirmation_id"]
+
+
+def test_confirm_purchase_tool_cannot_confirm_an_empty_cart(db_connection, cart_session_id):
+    # No add_to_cart call first -- get_active_cart returns None, and the
+    # tool must fail gracefully rather than confirm a cart that doesn't
+    # exist or silently create one just to reject it.
+    result = execute_confirm_purchase(db_connection, {}, cart_session_id)
+    assert "error" in result
+
+
+def test_confirm_purchase_tool_requires_a_session():
+    result = execute_tool("confirm_purchase", {}, None, None)
+    assert "error" in result
+
+
+def test_confirm_purchase_tool_cannot_reach_a_different_sessions_cart(db_connection, cart_session_id):
+    _, other_context = create_session(db_connection)
+    try:
+        with db_connection.cursor() as cur:
+            cur.execute("SELECT id FROM products WHERE name = 'Nike Air Run'")
+            (product_id,) = cur.fetchone()
+
+        execute_add_to_cart(
+            db_connection, {"product_id": str(product_id), "size": None, "quantity": 1},
+            cart_session_id,
+        )
+        # The other session has never touched a cart -- confirm_purchase
+        # must see its OWN (nonexistent) cart, never the first session's.
+        other_result = execute_confirm_purchase(db_connection, {}, other_context.id)
+        assert "error" in other_result
+    finally:
+        with db_connection.cursor() as cur:
+            cur.execute(
+                "DELETE FROM customer_confirmations WHERE cart_id IN "
+                "(SELECT id FROM carts WHERE session_id = %s)",
+                (other_context.id,),
+            )
+            cur.execute(
+                "DELETE FROM cart_items WHERE cart_id IN "
+                "(SELECT id FROM carts WHERE session_id = %s)",
+                (other_context.id,),
+            )
+            cur.execute("DELETE FROM carts WHERE session_id = %s", (other_context.id,))
+            cur.execute("DELETE FROM sessions WHERE id = %s", (other_context.id,))
+            cur.execute("DELETE FROM customers WHERE id = %s", (other_context.customer_id,))
+        db_connection.commit()
 
 
 def test_cart_tools_cannot_reach_a_different_sessions_cart(db_connection, cart_session_id):

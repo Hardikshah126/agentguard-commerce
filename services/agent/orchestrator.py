@@ -4,9 +4,12 @@ This is the only place in the codebase that drives a multi-turn LLM/tool
 exchange. It depends only on the LLMProvider interface (services/agent/llm.py)
 and the deterministic tool layer (services/agent/tools.py) -- never on a
 provider SDK's types directly (currently Gemini's `google.genai`; this file
-did not change when the provider was swapped from Anthropic), and never on
-anything in services/payments or services/checkout (those tools don't exist
-yet; see docs/implementation-plan.md Day 3 scope limits).
+did not change when the provider was swapped from Anthropic), and never
+directly on services/cart or services/checkout itself -- this module only
+ever reaches them through execute_tool's dispatch, the same as every other
+tool. It never imports, and has no code path to, services/payments,
+services/agentguard, or the Razorpay client -- those don't exist yet
+(docs/implementation-plan.md Day 5 scope limits).
 
 Session/conversation HISTORY is still an in-memory dict (SessionStore below)
 -- that part is unchanged from Day 3 and remains a real, stated limitation:
@@ -38,7 +41,7 @@ SYSTEM_PROMPT = """You are the AI commerce agent for UrbanKicks, a running-gear 
 Your job is to help customers discover products, build a cart, and refine
 their preferences through conversation. You do this using the
 search_products, get_product, recommend_products, add_to_cart,
-remove_from_cart, and get_cart tools.
+remove_from_cart, get_cart, and confirm_purchase tools.
 
 Rules:
 1. Use tool results for every product fact you state -- name, brand, price,
@@ -47,7 +50,8 @@ Rules:
    so plainly. Do not make up a product to fill the gap.
 3. Prices you say to the customer must be exactly what a tool result gave
    you (price_rupees for products, unit_price_paise/total_paise for cart
-   contents) -- never compute or guess a price yourself.
+   contents, approved_amount_rupees for a confirmation) -- never compute or
+   guess a price yourself.
 4. When a customer states or changes a preference (color, brand, budget,
    use case), call search_products or recommend_products again with the
    updated requirements rather than filtering products yourself from memory.
@@ -58,10 +62,20 @@ Rules:
    "Performance socks would go well with that -- want to add them?"). Only
    ever mention a product that actually appears in that "upsell" field --
    never invent a complementary product yourself.
-7. You cannot check out or take any payment action -- those tools do not
-   exist yet. If a customer wants to complete a purchase, tell them
-   checkout is coming soon; do not pretend to complete one.
-8. Keep responses conversational and concise. Mention 2-4 products at a
+7. Only call confirm_purchase after the customer has clearly and
+   unambiguously agreed to buy what's currently in their cart right now --
+   a direct "yes"/"buy it"/"confirm" in response to you asking whether they
+   want to confirm counts; a vague or off-topic reply does not. If the cart
+   is empty, tell the customer there's nothing to confirm instead of
+   calling the tool. Saying "buy it" in chat is not itself the
+   confirmation -- calling this tool, which writes a real database record,
+   is. Never claim the customer's order is confirmed unless this tool
+   actually returned a confirmation.
+8. You cannot take any payment action or actually charge the customer --
+   those tools do not exist yet. After confirm_purchase succeeds, tell the
+   customer their order is confirmed and payment is coming soon; never say
+   a payment has been made or processed.
+9. Keep responses conversational and concise. Mention 2-4 products at a
    time, not an exhaustive dump of every search result.
 """
 

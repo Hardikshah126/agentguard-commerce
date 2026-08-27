@@ -78,16 +78,53 @@ def calculate_total(items: list[dict]) -> dict:
     }
 
 
+def get_authoritative_cart_total(conn: psycopg.Connection, cart_id: str) -> dict:
+    """Recomputes the cart's total from LIVE products.price_paise -- not
+    cart_items.unit_price_paise (a snapshot taken at add-to-cart time,
+    which can go stale if a merchant changes a price afterward) and not
+    the carts.total_paise cache (updated only on cart_items mutation, so
+    it can also go stale the same way). This is "the same recompute logic
+    AgentGuard will use" (docs/payment-flow.md step 5) -- Day 5's
+    confirmation/checkout-initiation flow (services/checkout/service.py)
+    and Day 6+'s AgentGuard cart-integrity check are both meant to call
+    this one function, so there is exactly one place "authoritative
+    amount" logic lives (AD-04)."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT ci.quantity, p.price_paise FROM cart_items ci "
+            "JOIN products p ON p.id = ci.product_id WHERE ci.cart_id = %s",
+            (cart_id,),
+        )
+        rows = cur.fetchall()
+    subtotal_paise = sum(row["quantity"] * row["price_paise"] for row in rows)
+    return {
+        "subtotal_paise": subtotal_paise,
+        "discount_paise": 0,
+        "tax_paise": 0,
+        "total_paise": subtotal_paise,
+    }
+
+
 def _bump_version(conn: psycopg.Connection, cart_id: str) -> None:
     """AD-05: unconditional on every cart_items mutation, no "material
-    change" exception. This is what will make customer_confirmations
-    invalidation trivial once that table exists (Day 5) -- a confirmation
-    snapshotted against an old cart_version simply won't match anymore.
-    There is nothing to invalidate today since no confirmation table
-    exists yet; not building one now is deliberate, not an oversight."""
+    change" exception. Also supersedes any ACTIVE customer_confirmations
+    row for this cart in the same breath -- a confirmation snapshotted
+    against the pre-mutation cart_version must never remain usable once
+    the version it was bound to no longer exists (Day 5:
+    services/checkout/service.py reads exactly this table to decide
+    whether a confirmation is still good). This is a plain UPDATE, not a
+    call into services/checkout -- that module depends on this one
+    (services/cart -> services/checkout would be circular), and
+    "supersede outstanding confirmations for this cart" is simple enough
+    SQL that it doesn't need its own cross-module function call."""
     with conn.cursor() as cur:
         cur.execute(
             "UPDATE carts SET version = version + 1, updated_at = now() WHERE id = %s",
+            (cart_id,),
+        )
+        cur.execute(
+            "UPDATE customer_confirmations SET status = 'SUPERSEDED' "
+            "WHERE cart_id = %s AND status = 'ACTIVE'",
             (cart_id,),
         )
 

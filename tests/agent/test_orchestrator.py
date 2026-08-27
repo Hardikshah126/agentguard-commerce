@@ -10,6 +10,7 @@ real-LLM integration test, skipped without GEMINI_API_KEY).
 import pytest
 
 from services.agent.orchestrator import SessionStore, run_turn
+from services.checkout import service as checkout_service
 from services.session.service import create_session
 from tests.agent.fakes import FakeLLMProvider, text_response, tool_call_response
 
@@ -23,6 +24,11 @@ def real_session_id(db_connection):
     _, context = create_session(db_connection)
     yield context.id
     with db_connection.cursor() as cur:
+        cur.execute(
+            "DELETE FROM customer_confirmations WHERE cart_id IN "
+            "(SELECT id FROM carts WHERE session_id = %s)",
+            (context.id,),
+        )
         cur.execute(
             "DELETE FROM cart_items WHERE cart_id IN "
             "(SELECT id FROM carts WHERE session_id = %s)",
@@ -265,6 +271,114 @@ def test_chat_add_to_cart_then_get_cart_shows_deterministic_total(db_connection,
     assert quantity == 2
     assert line_total_paise == price_paise * 2 == 899_800
     assert cart_total_paise == 899_800
+
+
+# --- Day 5: confirm_purchase through the orchestrator -----------------
+
+def test_chat_add_to_cart_then_confirm_purchase_creates_a_real_confirmation(
+    db_connection, real_session_id,
+):
+    """The literal Day 5 integration flow: session -> chat -> add_to_cart
+    -> chat -> confirm_purchase -> a real, deterministic
+    customer_confirmations row, bound to the exact cart version and
+    server-recomputed amount -- never anything the FakeLLMProvider's
+    scripted tool call could have supplied (it supplies no arguments at
+    all; see confirm_purchase's zero-property schema)."""
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id, price_paise FROM products WHERE name = 'Nike Air Run'")
+        product_id, price_paise = cur.fetchone()
+
+    store = SessionStore()
+
+    add_llm = FakeLLMProvider([
+        tool_call_response("add_to_cart", {
+            "product_id": str(product_id), "size": None, "quantity": 2,
+        }),
+        text_response("Added 2 Nike Air Run to your cart."),
+    ])
+    run_turn(llm=add_llm, conn=db_connection, session_store=store,
+             session_id=real_session_id, user_message="add 2 Nike Air Run")
+
+    confirm_llm = FakeLLMProvider([
+        tool_call_response("confirm_purchase", {}),
+        text_response("Your order for Rs 8,998 is confirmed."),
+    ])
+    result = run_turn(llm=confirm_llm, conn=db_connection, session_store=store,
+                       session_id=real_session_id, user_message="yes, buy it")
+
+    assert result.reply == "Your order for Rs 8,998 is confirmed."
+
+    with db_connection.cursor() as cur:
+        cur.execute(
+            "SELECT cc.approved_amount_paise, cc.status, cc.cart_version, c.version "
+            "FROM customer_confirmations cc JOIN carts c ON c.id = cc.cart_id "
+            "WHERE c.session_id = %s",
+            (real_session_id,),
+        )
+        approved_amount, status, confirmation_version, cart_version = cur.fetchone()
+    assert approved_amount == price_paise * 2 == 899_800
+    assert status == "ACTIVE"
+    assert confirmation_version == cart_version
+
+
+def test_confirm_purchase_cannot_be_used_to_confirm_a_different_sessions_cart(
+    db_connection, real_session_id,
+):
+    """No cart_id/amount argument exists on confirm_purchase's schema
+    (see services/agent/tools.py) -- the only way this could leak across
+    sessions is if session_id threading were broken. Simulates a second
+    session confirming with an empty cart of its own and checks it gets
+    nothing from the first session's cart."""
+    _, other_context = create_session(db_connection)
+    try:
+        with db_connection.cursor() as cur:
+            cur.execute("SELECT id FROM products WHERE name = 'Nike Air Run'")
+            (product_id,) = cur.fetchone()
+
+        store = SessionStore()
+        add_llm = FakeLLMProvider([
+            tool_call_response("add_to_cart", {
+                "product_id": str(product_id), "size": None, "quantity": 1,
+            }),
+            text_response("Added."),
+        ])
+        run_turn(llm=add_llm, conn=db_connection, session_store=store,
+                 session_id=real_session_id, user_message="add nike")
+
+        other_confirm_llm = FakeLLMProvider([
+            tool_call_response("confirm_purchase", {}),
+            text_response("There's nothing in your cart to confirm yet."),
+        ])
+        run_turn(llm=other_confirm_llm, conn=db_connection, session_store=store,
+                  session_id=other_context.id, user_message="buy it")
+
+        # The second session never called add_to_cart, so it has no cart
+        # at all -- confirm_purchase must not have created one, and must
+        # not have produced a confirmation against the first session's cart.
+        with db_connection.cursor() as cur:
+            cur.execute("SELECT count(*) FROM carts WHERE session_id = %s", (other_context.id,))
+            assert cur.fetchone()[0] == 0
+            cur.execute(
+                "SELECT count(*) FROM customer_confirmations WHERE session_id = %s",
+                (other_context.id,),
+            )
+            assert cur.fetchone()[0] == 0
+    finally:
+        with db_connection.cursor() as cur:
+            cur.execute(
+                "DELETE FROM customer_confirmations WHERE cart_id IN "
+                "(SELECT id FROM carts WHERE session_id = %s)",
+                (other_context.id,),
+            )
+            cur.execute(
+                "DELETE FROM cart_items WHERE cart_id IN "
+                "(SELECT id FROM carts WHERE session_id = %s)",
+                (other_context.id,),
+            )
+            cur.execute("DELETE FROM carts WHERE session_id = %s", (other_context.id,))
+            cur.execute("DELETE FROM sessions WHERE id = %s", (other_context.id,))
+            cur.execute("DELETE FROM customers WHERE id = %s", (other_context.customer_id,))
+        db_connection.commit()
 
 
 def test_cart_tools_do_not_leak_between_different_sessions(db_connection, real_session_id):
