@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     # to Razorpay, so there is no reason these two credential sets ever need
     # to be visible to the same module.
     gemini_api_key: str | None = None
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.6-flash"
 
 
 @lru_cache

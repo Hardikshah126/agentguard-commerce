@@ -185,7 +185,51 @@ def test_translate_messages_tool_use_and_tool_result_round_trip():
     assert contents[1].parts[0].function_call.name == "search_products"
     assert contents[1].parts[0].function_call.args == {"brand": "Nike"}
 
-    assert contents[2].role == "tool"
+    # role="user", not "tool" -- google.genai.types.Content.role is
+    # documented as accepting only "user"/"model"; a function response is
+    # still a "user" Content whose Part happens to be a function_response,
+    # not a distinct third role. gemini-2.5-flash silently tolerated the
+    # undocumented "tool" value; gemini-3.6-flash rejects it with 400
+    # INVALID_ARGUMENT (the bug this test now guards against regressing).
+    assert contents[2].role == "user"
     function_response = contents[2].parts[0].function_response
     assert function_response.name == "search_products"  # resolved via call_1, not left as an id
     assert function_response.response == {"count": 1, "products": []}
+
+
+def test_translate_messages_multiple_tool_results_in_one_turn_all_use_user_role():
+    """Gemini's own documented multi-function-calling pattern: several
+    function_response Parts inside a SINGLE Content(role="user"), not one
+    Content per result -- matches how orchestrator.py appends every
+    result from one turn's tool_calls as one combined user message."""
+    messages = [
+        {"role": "user", "content": "find shoes and check my cart"},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": "call_1", "name": "search_products", "input": {}},
+                {"type": "tool_use", "id": "call_2", "name": "get_cart", "input": {}},
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result", "tool_use_id": "call_1",
+                    "content": [{"type": "text", "text": '{"count": 0, "products": []}'}],
+                    "is_error": False,
+                },
+                {
+                    "type": "tool_result", "tool_use_id": "call_2",
+                    "content": [{"type": "text", "text": '{"items": []}'}],
+                    "is_error": False,
+                },
+            ],
+        },
+    ]
+    contents = _translate_messages(messages)
+
+    assert contents[2].role == "user"
+    assert len(contents[2].parts) == 2
+    assert contents[2].parts[0].function_response.name == "search_products"
+    assert contents[2].parts[1].function_response.name == "get_cart"

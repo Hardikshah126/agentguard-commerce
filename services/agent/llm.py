@@ -140,13 +140,23 @@ def _translate_tools(tools: list[dict]) -> list[genai_types.Tool]:
 
 def _translate_messages(messages: list[dict]) -> list[genai_types.Content]:
     """Convert this app's internal message history into Gemini `Content`
-    objects. Gemini's roles are "user" / "model" / "tool" (not Anthropic's
-    "user" / "assistant"), and a function result is addressed by the
-    function *name*, not the call id our internal format tracks (`
-    tool_use_id`) -- so this function keeps a running id->name map built
-    from each assistant turn's tool_use blocks as it walks the history in
-    order, exactly mirroring how the ids were assigned when the tool call
-    was first made.
+    objects. Gemini's Content.role is documented (google.genai.types.Content:
+    "Must be either 'user' or 'model'") as accepting only those two values --
+    a function-response turn is still `role="user"` (the Part itself, not
+    the Content role, is what carries `from_function_response`). This
+    project's provider previously sent `role="tool"` for that turn; it went
+    unnoticed because gemini-2.5-flash's backend tolerated the undocumented
+    value, but gemini-3.6-flash enforces the documented contract strictly
+    and rejects it outright with 400 INVALID_ARGUMENT ("Role 'tool' is not
+    supported"). `role="user"` is the fix, not a new discovery about
+    gemini-3.6-flash specifically -- it's what the SDK's own type contract
+    already said "user"/"model" meant.
+
+    A function result is addressed by the function *name*, not the call id
+    our internal format tracks (`tool_use_id`) -- so this function keeps a
+    running id->name map built from each assistant turn's tool_use blocks
+    as it walks the history in order, exactly mirroring how the ids were
+    assigned when the tool call was first made.
     """
     contents: list[genai_types.Content] = []
     call_id_to_name: dict[str, str] = {}
@@ -205,7 +215,7 @@ def _translate_messages(messages: list[dict]) -> list[genai_types.Content]:
                 parts.append(genai_types.Part.from_function_response(
                     name=name, response=payload,
                 ))
-            contents.append(genai_types.Content(role="tool", parts=parts))
+            contents.append(genai_types.Content(role="user", parts=parts))
 
     return contents
 
