@@ -197,7 +197,12 @@ export function ChatPanel() {
       )}
 
       {cart && cart.items.length > 0 && (
-        <PaymentPanel cart={cart} confirmation={confirmation} sessionToken={sessionToken} />
+        <PaymentPanel
+          cart={cart}
+          confirmation={confirmation}
+          sessionToken={sessionToken}
+          onReconfirmed={setConfirmation}
+        />
       )}
     </div>
   );

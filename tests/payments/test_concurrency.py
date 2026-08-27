@@ -319,3 +319,248 @@ def test_two_concurrent_paid_transitions_for_the_last_unit_of_stock(db_connectio
             cur.execute("DELETE FROM customers WHERE id = %s", (o["context"].customer_id,))
     cleanup_conn.commit()
     cleanup_conn.close()
+
+
+# --- 7. Same-order duplicate PAID/FAILED transition (Day 8 -> 9 audit) ----
+#
+# The Day 8 -> Day 9 transition audit found and empirically reproduced (10/10
+# runs, two independent scenarios) a TOCTOU race in mark_order_paid/
+# mark_order_failed: the "already terminal?" check was a plain, unlocked
+# SELECT, and the orders UPDATE that follows had no conditional guard, so
+# two genuinely concurrent callers for the SAME order (a webhook racing a
+# synchronous /verify call, or Razorpay's own retry racing the original
+# delivery) could both pass the check before either committed -- double
+# stock decrement, duplicate PAYMENT_SUCCESS audit rows. Fixed by
+# services/payments/service.py's _get_order_for_update: mark_order_paid and
+# mark_order_failed now fetch the order row with SELECT ... FOR UPDATE OF o,
+# so a second concurrent caller blocks on that SELECT until the first
+# caller's transaction commits, then re-reads the row's latest committed
+# status and correctly takes the no-op branch. These three tests persist
+# that fix as a permanent regression test, each repeating the race 5 times
+# with a FRESH order per iteration (not just relying on one lucky/unlucky
+# scheduling) so a reintroduced race would fail reliably, not flakily.
+
+
+def _make_single_item_order(conn, product_id: str, order_id_suffix: str) -> dict:
+    """A real PENDING_PAYMENT order for exactly one unit of `product_id`,
+    via the real create_payment() ALLOW path (mocked Razorpay call only) --
+    same convention as every other fixture in this file."""
+    _, context = create_session(conn)
+    cart = cart_service.create_cart(conn, context.id)
+    cart = cart_service.add_item(
+        conn, cart_id=cart["id"], session_id=context.id, product_id=product_id, quantity=1,
+    )
+    checkout_service.create_confirmation(conn, cart_id=cart["id"], session_id=context.id)
+    result = payments_service.create_payment(
+        conn, session_id=context.id, requested_amount_paise=cart["total_paise"],
+        create_order=_fake_create_order(f"order_same_order_race_{order_id_suffix}"),
+    )
+    assert result["decision"] == "ALLOW", result
+    return {"order_id": result["order_id"], "cart_id": cart["id"], "context": context}
+
+
+def _cleanup_order(conn, order: dict) -> None:
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM orders WHERE id = %s", (order["order_id"],))
+        cur.execute("DELETE FROM guard_decisions WHERE cart_id = %s", (order["cart_id"],))
+        cur.execute("DELETE FROM customer_confirmations WHERE cart_id = %s", (order["cart_id"],))
+        cur.execute("DELETE FROM cart_items WHERE cart_id = %s", (order["cart_id"],))
+        cur.execute("DELETE FROM carts WHERE id = %s", (order["cart_id"],))
+        cur.execute("DELETE FROM audit_logs WHERE session_id = %s", (order["context"].id,))
+        cur.execute("DELETE FROM sessions WHERE id = %s", (order["context"].id,))
+        cur.execute("DELETE FROM customers WHERE id = %s", (order["context"].customer_id,))
+    conn.commit()
+
+
+def test_two_concurrent_mark_order_paid_calls_for_the_same_order_are_serialized():
+    """Two threads call mark_order_paid() on the EXACT SAME order at the
+    same instant (webhook vs synchronous /verify, or a duplicate webhook
+    delivery). Must resolve to: exactly one changed=True, exactly one
+    changed=False, stock decremented exactly once, exactly one
+    PAYMENT_SUCCESS audit row, final order status PAID."""
+    setup_conn = get_connection()
+    with setup_conn.cursor() as cur:
+        cur.execute("SELECT id, stock FROM products WHERE name = 'Adidas Runner'")
+        product_id, stock_before = cur.fetchone()
+    setup_conn.close()
+
+    for i in range(5):
+        setup_conn = get_connection()
+        order = _make_single_item_order(setup_conn, str(product_id), f"paid_paid_{i}")
+        setup_conn.close()
+
+        def attempt(conn, _i):
+            return payments_service.mark_order_paid(conn, order["order_id"])
+
+        results = _run_workers(attempt, 2)
+
+        changed_true = [r for _, status, r in results if status == "OK" and r["changed"] is True]
+        changed_false = [r for _, status, r in results if status == "OK" and r["changed"] is False]
+        assert len(changed_true) == 1, f"iteration {i}: exactly one caller must actually transition; got {results}"
+        assert len(changed_false) == 1, f"iteration {i}: the other must observe the completed transition as a no-op; got {results}"
+
+        verify_conn = get_connection()
+        with verify_conn.cursor() as cur:
+            cur.execute("SELECT stock FROM products WHERE id = %s", (product_id,))
+            (stock_after,) = cur.fetchone()
+            cur.execute("SELECT status FROM orders WHERE id = %s", (order["order_id"],))
+            (final_status,) = cur.fetchone()
+            cur.execute(
+                "SELECT count(*) FROM audit_logs WHERE input->>'order_id' = %s AND action = 'PAYMENT_SUCCESS'",
+                (order["order_id"],),
+            )
+            (audit_count,) = cur.fetchone()
+        verify_conn.close()
+
+        assert final_status == "PAID", f"iteration {i}: final status must be PAID; got {final_status}"
+        assert stock_after == stock_before - 1, (
+            f"iteration {i}: stock must decrement by exactly 1, not {stock_before - stock_after} "
+            f"(double-decrement is the exact bug this test guards against)"
+        )
+        assert audit_count == 1, f"iteration {i}: exactly one PAYMENT_SUCCESS audit row; got {audit_count}"
+
+        cleanup_conn = get_connection()
+        with cleanup_conn.cursor() as cur:
+            cur.execute("UPDATE products SET stock = %s WHERE id = %s", (stock_before, product_id))
+        cleanup_conn.commit()
+        _cleanup_order(cleanup_conn, order)
+        cleanup_conn.close()
+
+
+def test_concurrent_mark_order_paid_vs_mark_order_failed_for_the_same_order_resolves_to_one_terminal_state():
+    """mark_order_paid() and mark_order_failed() racing for the SAME order
+    (e.g. a webhook reporting payment.captured while a stale reconciliation
+    attempt concludes FAILED for the same order). Whichever transaction's
+    row lock is granted first determines the outcome; the loser must
+    observe that outcome and no-op -- never a contradictory terminal state,
+    never a stock decrement paired with a FAILED order, never a PAID order
+    with unchanged stock."""
+    setup_conn = get_connection()
+    with setup_conn.cursor() as cur:
+        cur.execute("SELECT id, stock FROM products WHERE name = 'Adidas Runner'")
+        product_id, stock_before = cur.fetchone()
+    setup_conn.close()
+
+    for i in range(5):
+        setup_conn = get_connection()
+        order = _make_single_item_order(setup_conn, str(product_id), f"paid_failed_{i}")
+        setup_conn.close()
+
+        barrier = threading.Barrier(2)
+        results = []
+        lock = threading.Lock()
+
+        def paid_worker():
+            conn = get_connection()
+            try:
+                barrier.wait()
+                r = payments_service.mark_order_paid(conn, order["order_id"])
+                with lock:
+                    results.append(("paid", "OK", r))
+            except Exception as exc:  # noqa: BLE001
+                with lock:
+                    results.append(("paid", type(exc).__name__, str(exc)))
+            finally:
+                conn.close()
+
+        def failed_worker():
+            conn = get_connection()
+            try:
+                barrier.wait()
+                r = payments_service.mark_order_failed(conn, order["order_id"])
+                with lock:
+                    results.append(("failed", "OK", r))
+            except Exception as exc:  # noqa: BLE001
+                with lock:
+                    results.append(("failed", type(exc).__name__, str(exc)))
+            finally:
+                conn.close()
+
+        t1 = threading.Thread(target=paid_worker)
+        t2 = threading.Thread(target=failed_worker)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        changed_true = [r for _, status, r in results if status == "OK" and r["changed"] is True]
+        changed_false = [r for _, status, r in results if status == "OK" and r["changed"] is False]
+        assert len(changed_true) == 1, f"iteration {i}: exactly one side must win; got {results}"
+        assert len(changed_false) == 1, f"iteration {i}: the other must observe the winner's outcome; got {results}"
+
+        verify_conn = get_connection()
+        with verify_conn.cursor() as cur:
+            cur.execute("SELECT stock FROM products WHERE id = %s", (product_id,))
+            (stock_after,) = cur.fetchone()
+            cur.execute("SELECT status FROM orders WHERE id = %s", (order["order_id"],))
+            (final_status,) = cur.fetchone()
+            cur.execute(
+                "SELECT action FROM audit_logs WHERE input->>'order_id' = %s", (order["order_id"],),
+            )
+            audit_actions = [row[0] for row in cur.fetchall()]
+        verify_conn.close()
+
+        assert final_status in ("PAID", "FAILED"), f"iteration {i}: must resolve to exactly one terminal state; got {final_status}"
+        if final_status == "PAID":
+            assert stock_after == stock_before - 1, (
+                f"iteration {i}: order is PAID, stock must have decremented by exactly 1; "
+                f"got delta {stock_before - stock_after}"
+            )
+            assert audit_actions == ["PAYMENT_SUCCESS"], f"iteration {i}: {audit_actions}"
+        else:
+            assert stock_after == stock_before, (
+                f"iteration {i}: order is FAILED, stock must be untouched; got delta {stock_before - stock_after}"
+            )
+            assert audit_actions == ["PAYMENT_FAILED"], f"iteration {i}: {audit_actions}"
+
+        cleanup_conn = get_connection()
+        with cleanup_conn.cursor() as cur:
+            cur.execute("UPDATE products SET stock = %s WHERE id = %s", (stock_before, product_id))
+        cleanup_conn.commit()
+        _cleanup_order(cleanup_conn, order)
+        cleanup_conn.close()
+
+
+def test_two_concurrent_mark_order_failed_calls_for_the_same_order_are_serialized():
+    """Two threads call mark_order_failed() on the EXACT SAME order at the
+    same instant (e.g. a duplicate payment.failed webhook delivery). Must
+    resolve to exactly one real transition and exactly one PAYMENT_FAILED
+    audit row -- never two."""
+    setup_conn = get_connection()
+    with setup_conn.cursor() as cur:
+        cur.execute("SELECT id FROM products WHERE name = 'Adidas Runner'")
+        (product_id,) = cur.fetchone()
+    setup_conn.close()
+
+    for i in range(5):
+        setup_conn = get_connection()
+        order = _make_single_item_order(setup_conn, str(product_id), f"failed_failed_{i}")
+        setup_conn.close()
+
+        def attempt(conn, _i):
+            return payments_service.mark_order_failed(conn, order["order_id"])
+
+        results = _run_workers(attempt, 2)
+
+        changed_true = [r for _, status, r in results if status == "OK" and r["changed"] is True]
+        changed_false = [r for _, status, r in results if status == "OK" and r["changed"] is False]
+        assert len(changed_true) == 1, f"iteration {i}: exactly one caller must actually transition; got {results}"
+        assert len(changed_false) == 1, f"iteration {i}: the other must no-op; got {results}"
+
+        verify_conn = get_connection()
+        with verify_conn.cursor() as cur:
+            cur.execute("SELECT status FROM orders WHERE id = %s", (order["order_id"],))
+            (final_status,) = cur.fetchone()
+            cur.execute(
+                "SELECT count(*) FROM audit_logs WHERE input->>'order_id' = %s AND action = 'PAYMENT_FAILED'",
+                (order["order_id"],),
+            )
+            (audit_count,) = cur.fetchone()
+        verify_conn.close()
+
+        assert final_status == "FAILED", f"iteration {i}: final status must be FAILED; got {final_status}"
+        assert audit_count == 1, f"iteration {i}: exactly one PAYMENT_FAILED audit row; got {audit_count}"
+
+        cleanup_conn = get_connection()
+        _cleanup_order(cleanup_conn, order)
+        cleanup_conn.close()

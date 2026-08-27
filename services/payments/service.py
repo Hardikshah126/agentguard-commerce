@@ -326,6 +326,58 @@ def _get_order_or_raise(conn: psycopg.Connection, order_id: str) -> dict:
     return order
 
 
+def _get_order_for_update(conn: psycopg.Connection, order_id: str) -> dict:
+    """Same shape as _get_order_or_raise, but takes a row-level lock
+    (`FOR UPDATE OF o` -- restricted to the orders row only, not the
+    joined carts row) for the remainder of the current transaction. Used
+    ONLY by mark_order_paid/mark_order_failed, at the exact point where
+    the terminal-state check gates a real mutation -- this is what
+    actually serializes two genuinely concurrent callers (e.g. a webhook
+    and a synchronous /verify call, or Razorpay's own retry delivering
+    the same webhook twice) racing to transition the SAME order.
+
+    Under READ COMMITTED (Postgres's default, unchanged by this fix), a
+    second transaction's SELECT ... FOR UPDATE on a row already locked by
+    an uncommitted first transaction BLOCKS until that transaction ends,
+    then re-reads the row's latest COMMITTED version -- not the stale
+    pre-transition snapshot a plain SELECT would still return. That
+    re-read is what makes the existing "if order.status in (PAID,
+    FAILED): no-op" check actually correct under concurrency: before this
+    fix, that check and the UPDATE that follows it were two separate
+    unlocked statements, so two callers could both observe a non-terminal
+    order and both proceed (empirically confirmed: double stock
+    decrement, duplicate PAYMENT_SUCCESS audit rows -- see
+    tests/payments/test_concurrency.py's same-order duplicate-transition
+    tests).
+
+    Deliberately NOT used by verify_and_mark_paid's or reconcile_order's
+    OWN initial order fetch (still the plain _get_order_or_raise above)
+    -- both of those do additional work before ever reaching a real
+    mutation (a local checkout-signature computation, or a live Razorpay
+    network call) that must not happen while holding a row lock --
+    holding a DB lock across an external HTTP call is exactly the
+    anti-pattern this module's own docstring already calls out for a
+    different race (see the module docstring's "Concurrency note").
+    The lock is acquired only at the actual mutation boundary, inside
+    mark_order_paid/mark_order_failed themselves, which is also the only
+    place it's needed: if reconcile_order's own unlocked pre-check is
+    stale, the subsequent mark_order_paid/mark_order_failed call still
+    correctly resolves to a safe no-op once it takes this lock -- the
+    cost is at most one wasted-but-harmless Razorpay lookup, never a
+    duplicate transition."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT o.id, o.cart_id, o.confirmation_id, o.status, o.customer_id, "
+            "o.razorpay_order_id, o.razorpay_payment_id, c.session_id "
+            "FROM orders o JOIN carts c ON c.id = o.cart_id WHERE o.id = %s FOR UPDATE OF o",
+            (order_id,),
+        )
+        order = cur.fetchone()
+    if order is None:
+        raise OrderNotFoundError(f"no such order: {order_id}")
+    return order
+
+
 def _write_audit_log(
     conn: psycopg.Connection, *, session_id: str, actor: str, action: str,
     input: dict | None = None, decision: str | None = None, reason: str | None = None,
@@ -395,8 +447,17 @@ def mark_order_paid(
                            section 6 step 7 names actor=RAZORPAY_WEBHOOK
                            for the webhook path specifically; the
                            synchronous verify path and reconciliation use
-                           other values. Defaults to SYSTEM."""
-    order = _get_order_or_raise(conn, order_id)
+                           other values. Defaults to SYSTEM.
+
+    Concurrency: the order row is fetched via _get_order_for_update (a
+    FOR UPDATE lock, not a plain SELECT) precisely so that two genuinely
+    concurrent callers for the SAME order_id cannot both pass the
+    terminal-state check below before either commits -- the second caller
+    blocks on the SELECT until the first's transaction ends, then
+    correctly observes the already-terminal row and takes the no-op
+    branch. See _get_order_for_update's docstring for the full reasoning
+    and tests/payments/test_concurrency.py for the empirical proof."""
+    order = _get_order_for_update(conn, order_id)
     if order["status"] in ("PAID", "FAILED"):
         return {"status": order["status"], "changed": False}
 
@@ -463,8 +524,16 @@ def mark_order_failed(
     calling this on either is a no-op -- in particular, an already-PAID
     order is never reversed to FAILED by this function. razorpay_payment_id
     and actor are the same Day 8 additions as mark_order_paid's -- see
-    that function's docstring."""
-    order = _get_order_or_raise(conn, order_id)
+    that function's docstring.
+
+    Concurrency: same _get_order_for_update lock as mark_order_paid, for
+    the identical reason -- including a concurrent mark_order_paid/
+    mark_order_failed race against each other for the same order: both
+    lock the same orders row, so whichever transaction commits first
+    determines the terminal state, and the loser's re-read (after
+    unblocking) correctly sees that terminal state and no-ops rather than
+    applying a second, contradictory transition."""
+    order = _get_order_for_update(conn, order_id)
     if order["status"] in ("PAID", "FAILED"):
         return {"status": order["status"], "changed": False}
 

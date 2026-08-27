@@ -11,20 +11,28 @@ import type { Cart, Confirmation, PaymentResult, PaymentVerifyResult } from "@/l
  * adds the checkout `handler` callback Razorpay invokes on a completed
  * payment (previously missing entirely -- flagged in the Day 6 -> Day 7
  * audit, where the modal closed with the UI never learning the outcome)
- * and the resulting synchronous verification call/states. Shown below
- * ConfirmationPanel only once a confirmation exists and is still current
- * for the cart's version (paying without a current confirmation is
- * meaningless -- the backend would reject it anyway; this just avoids
- * showing a "Pay Now" button that can't succeed). Same card/border/
- * spacing style as the rest of this app, no redesign.
+ * and the resulting synchronous verification call/states. Day 9 adds the
+ * mandatory failure-demonstration path (payment-flow.md section 2/
+ * implementation-plan.md's actual Day 9 scope, PRD section 24/25): an
+ * optional demo override for requested_amount_paise, explicit BLOCK
+ * messaging ("Razorpay was never called"), and the recovery flow (fresh
+ * confirmation, retry, ALLOW). Shown below ConfirmationPanel only once a
+ * confirmation exists and is still current for the cart's version (paying
+ * without a current confirmation is meaningless -- the backend would
+ * reject it anyway; this just avoids showing a "Pay Now" button that
+ * can't succeed). Same card/border/spacing style as the rest of this app,
+ * no redesign.
  *
- * Clicking "Pay Now" always sends the CONFIRMED amount as
- * requested_amount_paise -- there is no UI here to deliberately submit a
- * different amount (the mandatory PRD failure demo is proven at the
- * backend/test level; this component's job is the real, correct flow).
- * Every check result AgentGuard produced is shown regardless of ALLOW or
- * BLOCK, exactly as the backend returns it -- this panel never
- * recomputes, reorders, or reinterprets a decision.
+ * "Pay Now" sends the CONFIRMED amount as requested_amount_paise. The
+ * demo override field below it is the ONLY way to send a different
+ * value -- and even then, it only ever changes what number this
+ * component puts in the SAME existing request body field the real flow
+ * already uses; requested_amount_paise was already untrusted/comparison-
+ * only end to end (AD-03), so exposing a way to edit it here does not
+ * create a new trust boundary, it just makes an already-safe input
+ * editable for the demo. Every check result AgentGuard produced is shown
+ * regardless of ALLOW or BLOCK, exactly as the backend returns it -- this
+ * panel never recomputes, reorders, or reinterprets a decision.
  *
  * Once Razorpay Checkout reports success, this component sends exactly
  * what checkout.js hands back (razorpay_payment_id/razorpay_signature)
@@ -39,10 +47,16 @@ export function PaymentPanel({
   cart,
   confirmation,
   sessionToken,
+  onReconfirmed,
 }: {
   cart: Cart;
   confirmation: Confirmation | null;
   sessionToken: string | null;
+  /** Called with a freshly-created confirmation after a BLOCK's recovery
+   * flow re-confirms the cart (payment-flow.md section 3) -- pushes the
+   * new confirmation up to the shared parent state ConfirmationPanel
+   * also reads, the same way ConfirmationPanel's own onConfirmed does. */
+  onReconfirmed: (confirmation: Confirmation) => void;
 }) {
   const [paying, setPaying] = useState(false);
   const [result, setResult] = useState<PaymentResult | null>(null);
@@ -51,10 +65,28 @@ export function PaymentPanel({
   const [verifyResult, setVerifyResult] = useState<PaymentVerifyResult | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [checkoutDismissed, setCheckoutDismissed] = useState(false);
+  const [demoAmountRupees, setDemoAmountRupees] = useState("");
+  const [reconfirming, setReconfirming] = useState(false);
+  const [reconfirmError, setReconfirmError] = useState<string | null>(null);
 
   const isCurrent = confirmation !== null && confirmation.cart_version === cart.version;
   if (!isCurrent || !confirmation) {
     return null;
+  }
+
+  /** Empty/blank field -> the real, safe amount (the normal path). A
+   * filled-in field -> that value instead, in paise -- this is the ONLY
+   * place a value other than confirmation.approved_amount_paise can enter
+   * requested_amount_paise, and it still goes through the exact same
+   * request field, the exact same AgentGuard evaluation, the exact same
+   * "never becomes the Razorpay charge amount" guarantee (AD-03/AD-04) as
+   * every other call to this endpoint. */
+  function resolveRequestedAmountPaise(): number {
+    const trimmed = demoAmountRupees.trim();
+    if (!trimmed) return confirmation!.approved_amount_paise;
+    const rupees = Number(trimmed);
+    if (!Number.isFinite(rupees) || rupees < 0) return confirmation!.approved_amount_paise;
+    return Math.round(rupees * 100);
   }
 
   async function handlePay() {
@@ -65,7 +97,7 @@ export function PaymentPanel({
       const response = await fetch("/api/payments/create", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessionToken}` },
-        body: JSON.stringify({ requested_amount_paise: confirmation.approved_amount_paise }),
+        body: JSON.stringify({ requested_amount_paise: resolveRequestedAmountPaise() }),
       });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
@@ -155,6 +187,44 @@ export function PaymentPanel({
     }
   }
 
+  /** Recovery flow after a BLOCK (payment-flow.md section 3, PRD section
+   * 25): re-confirms the cart -- a genuinely NEW customer_confirmations
+   * row via the same POST /checkout/{cart_id}/confirm ConfirmationPanel
+   * itself uses, even though cart.version hasn't changed -- then clears
+   * this panel's BLOCK/demo state so "Pay Now" reappears bound to the
+   * fresh confirmation's (correct) approved_amount_paise. Does not call
+   * AgentGuard, does not call /payments/create itself -- it only restores
+   * the panel to the same starting state a first-time visitor sees, using
+   * the real confirm endpoint; the actual retry is still an ordinary
+   * "Pay Now" click through the exact same path as the happy path. */
+  async function handleReconfirmAndRetry() {
+    if (!sessionToken) return;
+    setReconfirming(true);
+    setReconfirmError(null);
+    try {
+      const response = await fetch(`/api/checkout/${cart.id}/confirm`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${sessionToken}` },
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(body?.detail ?? `Request failed (${response.status})`);
+      }
+      const fresh: Confirmation = await response.json();
+      onReconfirmed(fresh);
+      setDemoAmountRupees("");
+      setResult(null);
+      setError(null);
+      setVerifyResult(null);
+      setVerifyError(null);
+      setCheckoutDismissed(false);
+    } catch (err) {
+      setReconfirmError(err instanceof Error ? err.message : "Could not reconfirm your order.");
+    } finally {
+      setReconfirming(false);
+    }
+  }
+
   return (
     <section className="flex flex-col gap-3 rounded-lg border border-neutral-200 p-4 dark:border-neutral-800">
       <Script src="https://checkout.razorpay.com/v1/checkout.js" strategy="lazyOnload" />
@@ -167,6 +237,30 @@ export function PaymentPanel({
             is checked against your confirmed order before anything is
             charged.
           </p>
+          <details className="rounded border border-neutral-200 p-3 text-sm dark:border-neutral-800">
+            <summary className="cursor-pointer text-neutral-500">
+              Demo: simulate a mismatched request
+            </summary>
+            <div className="mt-2 flex flex-col gap-2">
+              <p className="text-neutral-500">
+                Leave blank to pay the confirmed amount. Enter a different
+                rupee amount to simulate an unreliable/compromised agent
+                requesting the wrong amount -- AgentGuard still derives the
+                real charge independently, so this can only ever produce a
+                block, never a wrong charge.
+              </p>
+              <input
+                type="number"
+                inputMode="decimal"
+                min={0}
+                step="0.01"
+                value={demoAmountRupees}
+                onChange={(event) => setDemoAmountRupees(event.target.value)}
+                placeholder={String(confirmation.approved_amount_paise / 100)}
+                className="w-40 rounded border border-neutral-300 bg-transparent px-3 py-2 text-sm dark:border-neutral-700"
+              />
+            </div>
+          </details>
           <button
             type="button"
             onClick={handlePay}
@@ -189,7 +283,7 @@ export function PaymentPanel({
           >
             {result.decision === "ALLOW"
               ? `Approved -- opening checkout for ${formatPaiseAsRupees(result.amount_paise)}.`
-              : "Blocked -- this payment attempt was not approved."}
+              : "🔴 BLOCKED — Razorpay was never called."}
           </p>
 
           <div className="rounded border border-neutral-200 p-3 dark:border-neutral-800">
@@ -227,6 +321,14 @@ export function PaymentPanel({
                       : "—"}
                   </span>
                 </div>
+                {result.requested_amount_paise !== null && (
+                  <div className="flex items-center justify-between">
+                    <span>Difference</span>
+                    <span className="font-mono">
+                      {formatPaiseAsRupees(Math.abs(result.requested_amount_paise - result.expected_amount_paise))}
+                    </span>
+                  </div>
+                )}
                 {result.reasons.length > 0 && (
                   <ul className="mt-1 list-inside list-disc">
                     {result.reasons.map((reason, i) => (
@@ -234,6 +336,12 @@ export function PaymentPanel({
                     ))}
                   </ul>
                 )}
+                <p className="mt-1 text-xs">
+                  The requested amount is never authoritative -- it is only
+                  ever compared against your confirmed order, never charged.
+                  AgentGuard blocked this attempt before Razorpay was ever
+                  contacted, so nothing was charged and your cart is safe.
+                </p>
               </div>
             )}
           </div>
@@ -281,13 +389,25 @@ export function PaymentPanel({
           )}
 
           {result.decision === "BLOCK" && (
-            <button
-              type="button"
-              onClick={() => setResult(null)}
-              className="self-start rounded border border-neutral-300 px-4 py-2 text-sm dark:border-neutral-700"
-            >
-              Try again
-            </button>
+            <div className="flex flex-col gap-2">
+              <p className="text-sm text-neutral-500">
+                Your cart is unchanged. Reconfirm the correct amount to try
+                again.
+              </p>
+              <button
+                type="button"
+                onClick={handleReconfirmAndRetry}
+                disabled={reconfirming || !sessionToken}
+                className="self-start rounded bg-neutral-900 px-4 py-2 text-sm text-white disabled:opacity-50 dark:bg-white dark:text-neutral-900"
+              >
+                {reconfirming ? "Reconfirming…" : "Reconfirm & Try Again"}
+              </button>
+              {reconfirmError && (
+                <p className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-400">
+                  {reconfirmError}
+                </p>
+              )}
+            </div>
           )}
         </div>
       )}

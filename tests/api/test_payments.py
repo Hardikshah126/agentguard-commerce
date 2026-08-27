@@ -542,3 +542,213 @@ def test_verify_and_webhook_racing_the_same_order_only_decrements_once(
     )
     assert webhook_result["changed"] is False
     assert _stock(db_connection, nike_air_run_id) == stock_after_verify
+
+
+# --- Day 9: failure demonstration + recovery (payment-flow.md sections 2/3) -
+
+def test_failure_demo_5098_vs_50980_produces_documented_block_reasons(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection,
+):
+    """The exact PRD section 24 scenario: customer approved Rs 5,098, the
+    (simulated unreliable/compromised) agent requests Rs 50,980 -- 10x.
+    Asserts the documented outcome precisely: cart_integrity FAIL with the
+    mismatch reason, transaction_limit still independently PASSes against
+    the authoritative amount (509800 <= the Rs 10,000 limit), the
+    informational over-limit reason is present for the requested value,
+    all six checks are reported, zero Razorpay calls, zero orders."""
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id FROM products WHERE name = 'Performance Socks'")
+        (socks_id,) = cur.fetchone()
+
+    cart_id = client.post("/cart", headers=auth_headers).json()["id"]
+    client.post(
+        f"/cart/{cart_id}/items", headers=auth_headers,
+        json={"product_id": nike_air_run_id, "quantity": 1},
+    )
+    cart = client.post(
+        f"/cart/{cart_id}/items", headers=auth_headers,
+        json={"product_id": str(socks_id), "quantity": 1},
+    ).json()
+    assert cart["total_paise"] == 509_800, f"expected the documented Rs 5,098 cart, got {cart['total_paise']}"
+    client.post(f"/checkout/{cart_id}/confirm", headers=auth_headers)
+
+    response = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": 5_098_000},  # Rs 50,980 -- 10x the approved amount
+    )
+    assert response.status_code == 200
+    body = response.json()
+
+    assert body["decision"] == "BLOCK"
+    assert body["expected_amount_paise"] == 509_800
+    assert body["requested_amount_paise"] == 5_098_000
+    assert set(body["checks"].keys()) == {
+        "agent_permission", "customer_consent", "cart_integrity",
+        "inventory", "transaction_limit", "idempotency",
+    }, "all six AgentGuard checks must be reported, not just the failing one"
+    assert body["checks"]["cart_integrity"] == "FAIL"
+    assert body["checks"]["transaction_limit"] == "PASS", (
+        "the transaction_limit check runs against the AUTHORITATIVE amount (509800), "
+        "which is within the Rs 10,000 limit -- it must independently PASS even though "
+        "the requested amount alone would have exceeded it"
+    )
+    assert body["checks"]["agent_permission"] == "PASS"
+    assert body["checks"]["customer_consent"] == "PASS"
+    assert body["checks"]["inventory"] == "PASS"
+    assert body["checks"]["idempotency"] == "PASS"
+
+    reasons_text = " ".join(body["reasons"])
+    assert "does not match" in reasons_text or "does not match customer-approved amount" in reasons_text
+    assert "exceeds merchant" in reasons_text, (
+        "the informational over-limit reason for the requested value must still be present, "
+        "per payment-flow.md section 2's documented second reason"
+    )
+
+    assert fake_razorpay.calls == [], "Razorpay must never be called for a blocked attempt"
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT count(*) FROM orders WHERE cart_id = %s", (cart_id,))
+        assert cur.fetchone()[0] == 0, "no orders row may be created for a blocked attempt"
+        cur.execute("SELECT status FROM carts WHERE id = %s", (cart_id,))
+        assert cur.fetchone()[0] == "ACTIVE", "cart must be released back to ACTIVE, not left LOCKED"
+        cur.execute("SELECT count(*) FROM cart_items WHERE cart_id = %s", (cart_id,))
+        assert cur.fetchone()[0] == 2, "cart contents (both lines) must remain intact"
+
+
+def test_authoritative_amount_is_unaffected_by_the_requested_amount(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection,
+):
+    """However wrong requested_amount_paise is, the amount AgentGuard
+    actually evaluated (and would use for a real charge) is always the
+    live recompute from the cart -- never influenced by what was
+    requested. Proven by checking expected_amount_paise is identical
+    whether requested_amount is correct, 10x too high, or absurdly high."""
+    for requested_multiplier in (10, 1000):
+        cart_id, cart, confirmation = _confirm_cart(client, auth_headers, nike_air_run_id, quantity=1)
+        response = client.post(
+            "/payments/create", headers=auth_headers,
+            json={"requested_amount_paise": cart["total_paise"] * requested_multiplier},
+        )
+        body = response.json()
+        assert body["decision"] == "BLOCK"
+        assert body["expected_amount_paise"] == cart["total_paise"], (
+            f"authoritative amount must be identical regardless of how wrong the request was "
+            f"(multiplier={requested_multiplier})"
+        )
+    assert fake_razorpay.calls == []
+
+
+def test_recovery_after_block_creates_a_fresh_confirmation_and_reaches_allow(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection,
+):
+    """payment-flow.md section 3's recovery script: after a BLOCK, the
+    cart is untouched, a genuinely NEW confirmation is created (even
+    though cart.version hasn't changed -- a fresh explicit "yes" is
+    required, not a reuse of the pre-block confirmation), and a retry
+    with the correct amount reaches ALLOW."""
+    cart_id, cart, first_confirmation = _confirm_cart(client, auth_headers, nike_air_run_id, quantity=1)
+
+    blocked = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"] * 10},
+    )
+    assert blocked.json()["decision"] == "BLOCK"
+    assert fake_razorpay.calls == []
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT status, version FROM carts WHERE id = %s", (cart_id,))
+        cart_status, cart_version = cur.fetchone()
+        cur.execute("SELECT count(*) FROM cart_items WHERE cart_id = %s", (cart_id,))
+        item_count = cur.fetchone()[0]
+    assert cart_status == "ACTIVE", "cart must be safe/shoppable again after the block"
+    assert item_count == 1, "cart contents must be untouched by the block"
+
+    second = client.post(f"/checkout/{cart_id}/confirm", headers=auth_headers)
+    assert second.status_code == 200
+    second_confirmation = second.json()
+    assert second_confirmation["id"] != first_confirmation["id"], (
+        "recovery must create a genuinely NEW confirmation row, not reuse the pre-block one"
+    )
+    assert second_confirmation["cart_version"] == cart_version, (
+        "cart.version is unchanged (no item mutation occurred) -- the fresh confirmation "
+        "shares the same cart_version as the blocked attempt's confirmation"
+    )
+    assert second_confirmation["approved_amount_paise"] == cart["total_paise"]
+
+    allowed = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"]},
+    )
+    assert allowed.status_code == 200
+    allowed_body = allowed.json()
+    assert allowed_body["decision"] == "ALLOW"
+    assert allowed_body["amount_paise"] == cart["total_paise"]
+    assert len(fake_razorpay.calls) == 1, "the recovery attempt is the first and only Razorpay call"
+
+
+def test_recovery_idempotency_key_does_not_collide_with_the_blocked_attempt(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection,
+):
+    """payment-flow.md section 3's idempotency-key collision note: the
+    blocked attempt and the recovery attempt share the same cart_id and
+    cart_version, but the recovery attempt must NOT be treated as a
+    duplicate of the block (idempotency exists to stop duplicate
+    successful/in-flight attempts, not to poison a cart version after any
+    block) -- it must reach a real, fresh evaluation and a real ALLOW."""
+    cart_id, cart, _confirmation = _confirm_cart(client, auth_headers, nike_air_run_id, quantity=1)
+
+    client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"] * 10},
+    )
+    client.post(f"/checkout/{cart_id}/confirm", headers=auth_headers)
+    allowed = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"]},
+    )
+    assert allowed.json()["decision"] == "ALLOW"
+
+    with db_connection.cursor() as cur:
+        cur.execute(
+            "SELECT decision, idempotency_key FROM guard_decisions WHERE cart_id = %s ORDER BY created_at",
+            (cart_id,),
+        )
+        rows = cur.fetchall()
+    assert [r[0] for r in rows] == ["BLOCK", "ALLOW"]
+    assert rows[0][1] != rows[1][1], "the recovery attempt must get a distinct idempotency_key, not collide"
+
+
+def test_recovery_reaches_paid_through_the_existing_payment_flow(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection, monkeypatch,
+):
+    """End to end: block -> reconfirm -> ALLOW -> the exact same Day 7/8
+    payment-completion path (verify_and_mark_paid) as any other order --
+    proving recovery does not bypass AgentGuard or diverge into a
+    different code path for the actual charge."""
+    from services.payments import razorpay_client
+
+    cart_id, cart, _confirmation = _confirm_cart(client, auth_headers, nike_air_run_id, quantity=1)
+    client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"] * 10},
+    )
+    client.post(f"/checkout/{cart_id}/confirm", headers=auth_headers)
+    allowed = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"]},
+    ).json()
+    assert allowed["decision"] == "ALLOW"
+    order_id = allowed["order_id"]
+
+    monkeypatch.setattr(razorpay_client, "verify_checkout_signature", lambda **kwargs: True)
+    verified = client.post(
+        f"/payments/{order_id}/verify", headers=auth_headers,
+        json={"razorpay_payment_id": f"pay_recovery_{uuid.uuid4().hex[:12]}", "razorpay_signature": "sig"},
+    )
+    assert verified.status_code == 200
+    assert verified.json() == {"order_id": order_id, "status": "PAID", "changed": True}
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT status FROM orders WHERE id = %s", (order_id,))
+        assert cur.fetchone()[0] == "PAID"
+        cur.execute("SELECT status FROM carts WHERE id = %s", (cart_id,))
+        assert cur.fetchone()[0] == "CONVERTED"
