@@ -180,3 +180,64 @@ def test_nonexistent_product_returns_404(client, auth_headers):
         json={"product_id": "00000000-0000-0000-0000-000000000000"},
     )
     assert response.status_code == 404
+
+
+# --- Day 7 regression: LOCKED cart mutation protection (API layer) ---------
+
+def test_add_item_rejects_a_locked_cart_with_409(client, auth_headers, nike_air_run_id, db_connection):
+    cart_id = client.post("/cart", headers=auth_headers).json()["id"]
+    added = client.post(
+        f"/cart/{cart_id}/items", headers=auth_headers, json={"product_id": nike_air_run_id, "quantity": 1},
+    ).json()
+    version_before = added["version"]
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT stock FROM products WHERE id = %s", (nike_air_run_id,))
+        stock_before = cur.fetchone()[0]
+        cur.execute("UPDATE carts SET status = 'LOCKED' WHERE id = %s", (cart_id,))
+    db_connection.commit()
+
+    response = client.post(
+        f"/cart/{cart_id}/items", headers=auth_headers, json={"product_id": nike_air_run_id, "quantity": 1},
+    )
+    assert response.status_code == 409
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT version FROM carts WHERE id = %s", (cart_id,))
+        (version_after,) = cur.fetchone()
+        cur.execute("SELECT count(*) FROM cart_items WHERE cart_id = %s", (cart_id,))
+        (item_count,) = cur.fetchone()
+        cur.execute("SELECT stock FROM products WHERE id = %s", (nike_air_run_id,))
+        (stock_after,) = cur.fetchone()
+        # Restore ACTIVE so auth_headers' teardown can clean up normally.
+        cur.execute("UPDATE carts SET status = 'ACTIVE' WHERE id = %s", (cart_id,))
+    db_connection.commit()
+
+    assert version_after == version_before
+    assert item_count == 1
+    assert stock_after == stock_before
+
+
+def test_remove_item_rejects_a_locked_cart_with_409(client, auth_headers, nike_air_run_id, db_connection):
+    cart_id = client.post("/cart", headers=auth_headers).json()["id"]
+    added = client.post(
+        f"/cart/{cart_id}/items", headers=auth_headers, json={"product_id": nike_air_run_id, "quantity": 1},
+    ).json()
+    item_id = added["items"][0]["item_id"]
+    version_before = added["version"]
+    with db_connection.cursor() as cur:
+        cur.execute("UPDATE carts SET status = 'LOCKED' WHERE id = %s", (cart_id,))
+    db_connection.commit()
+
+    response = client.delete(f"/cart/{cart_id}/items/{item_id}", headers=auth_headers)
+    assert response.status_code == 409
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT version FROM carts WHERE id = %s", (cart_id,))
+        (version_after,) = cur.fetchone()
+        cur.execute("SELECT count(*) FROM cart_items WHERE cart_id = %s", (cart_id,))
+        (item_count,) = cur.fetchone()
+        cur.execute("UPDATE carts SET status = 'ACTIVE' WHERE id = %s", (cart_id,))
+    db_connection.commit()
+
+    assert version_after == version_before
+    assert item_count == 1

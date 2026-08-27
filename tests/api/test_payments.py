@@ -287,3 +287,53 @@ def test_allow_response_only_ever_contains_the_publishable_key_field(
     assert set(PaymentAllowOut.model_fields.keys()) == {
         "decision", "order_id", "razorpay_order_id", "amount_paise", "currency", "razorpay_key_id",
     }
+
+
+# --- Day 7 regression: Razorpay order creation failure ---------------------
+
+def test_razorpay_create_order_failure_releases_cart_and_leaks_no_raw_exception(
+    client, auth_headers, nike_air_run_id, db_connection,
+):
+    """create_order() raising must not leave the cart stuck LOCKED, must
+    not create an order row, and must not leak Razorpay's raw exception
+    text through the API -- services/payments/service.py converts it to
+    RazorpayOrderCreationError, which apps/api/routes/payments.py maps to
+    a clean 502."""
+    cart_id, cart, confirmation = _confirm_cart(client, auth_headers, nike_air_run_id)
+
+    def failing_create_order(*, amount_paise, currency, receipt):
+        raise ConnectionError("simulated Razorpay outage: connection reset by peer")
+
+    app.dependency_overrides[payments_routes.get_create_order] = lambda: failing_create_order
+    try:
+        response = client.post(
+            "/payments/create", headers=auth_headers,
+            json={"requested_amount_paise": cart["total_paise"]},
+        )
+    finally:
+        app.dependency_overrides.pop(payments_routes.get_create_order, None)
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == (
+        "Payment could not be started right now. Please try again shortly."
+    )
+    body_text = response.text.lower()
+    assert "connectionerror" not in body_text
+    assert "connection reset by peer" not in body_text
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT status FROM carts WHERE id = %s", (cart_id,))
+        assert cur.fetchone()[0] == "ACTIVE", "cart must be released, not left stuck LOCKED"
+        cur.execute("SELECT count(*) FROM cart_items WHERE cart_id = %s", (cart_id,))
+        assert cur.fetchone()[0] == 1, "cart contents must be intact"
+        cur.execute("SELECT count(*) FROM orders WHERE cart_id = %s", (cart_id,))
+        assert cur.fetchone()[0] == 0, "no order row may be created on a failed Razorpay call"
+        cur.execute(
+            "SELECT decision FROM guard_decisions WHERE cart_id = %s ORDER BY created_at DESC LIMIT 1",
+            (cart_id,),
+        )
+        assert cur.fetchone()[0] == "ALLOW", (
+            "AgentGuard's decision was genuinely ALLOW and must remain recorded as such -- "
+            "the Razorpay failure happened strictly after the decision, and does not retroactively "
+            "change what AgentGuard decided"
+        )

@@ -559,12 +559,22 @@ def execute_request_payment(
     session_id = _require_session(session_id)
     args = RequestPaymentArgs.model_validate(raw_args)
 
-    result = payments_service.create_payment(
-        conn,
-        session_id=session_id,
-        requested_amount_paise=_rupees_to_paise(args.requested_amount_rupees),
-        idempotency_ref=args.idempotency_ref,
-    )
+    try:
+        result = payments_service.create_payment(
+            conn,
+            session_id=session_id,
+            requested_amount_paise=_rupees_to_paise(args.requested_amount_rupees),
+            idempotency_ref=args.idempotency_ref,
+        )
+    except payments_service.RazorpayOrderCreationError:
+        # Caught specifically (not left to execute_tool's generic
+        # f"{type(exc).__name__}: {exc}" handler) because that generic
+        # handler would otherwise put the underlying provider/network
+        # exception's raw text into a tool result the model sees --
+        # same "no internal detail reaches the client" fix applied to
+        # apps/api/routes/payments.py's HTTP mapping of this exact
+        # exception (Day 7).
+        return {"error": "Payment could not be started right now. Please try again shortly."}
 
     if result["decision"] == "ALLOW":
         return {

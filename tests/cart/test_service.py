@@ -289,3 +289,80 @@ def test_calculate_total_of_empty_cart_is_zero():
     assert cart_service.calculate_total([]) == {
         "subtotal_paise": 0, "discount_paise": 0, "tax_paise": 0, "total_paise": 0,
     }
+
+
+# --- Day 7 regression: LOCKED cart mutation protection (Day 6 behavior,
+# added when carts.status first became meaningfully reachable) ---------
+
+def test_add_item_rejects_a_locked_cart(db_connection, session_id, nike_air_run_id):
+    cart = cart_service.create_cart(db_connection, session_id)
+    cart = cart_service.add_item(
+        db_connection, cart_id=cart["id"], session_id=session_id,
+        product_id=nike_air_run_id, quantity=1,
+    )
+    version_before = cart["version"]
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT stock FROM products WHERE id = %s", (nike_air_run_id,))
+        stock_before = cur.fetchone()[0]
+        cur.execute("UPDATE carts SET status = 'LOCKED' WHERE id = %s", (cart["id"],))
+    db_connection.commit()
+
+    with pytest.raises(cart_service.CartNotMutableError):
+        cart_service.add_item(
+            db_connection, cart_id=cart["id"], session_id=session_id,
+            product_id=nike_air_run_id, quantity=1,
+        )
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT version FROM carts WHERE id = %s", (cart["id"],))
+        (version_after,) = cur.fetchone()
+        cur.execute("SELECT count(*) FROM cart_items WHERE cart_id = %s", (cart["id"],))
+        (item_count,) = cur.fetchone()
+        cur.execute("SELECT stock FROM products WHERE id = %s", (nike_air_run_id,))
+        (stock_after,) = cur.fetchone()
+    assert version_after == version_before, "a rejected mutation must not bump cart.version"
+    assert item_count == 1, "cart contents must be unchanged"
+    assert stock_after == stock_before, "stock must be unaffected by a rejected mutation"
+
+
+def test_remove_item_rejects_a_locked_cart(db_connection, session_id, nike_air_run_id):
+    cart = cart_service.create_cart(db_connection, session_id)
+    cart = cart_service.add_item(
+        db_connection, cart_id=cart["id"], session_id=session_id,
+        product_id=nike_air_run_id, quantity=1,
+    )
+    item_id = cart["items"][0]["item_id"]
+    version_before = cart["version"]
+    with db_connection.cursor() as cur:
+        cur.execute("UPDATE carts SET status = 'LOCKED' WHERE id = %s", (cart["id"],))
+    db_connection.commit()
+
+    with pytest.raises(cart_service.CartNotMutableError):
+        cart_service.remove_item(
+            db_connection, cart_id=cart["id"], session_id=session_id, item_id=item_id,
+        )
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT version FROM carts WHERE id = %s", (cart["id"],))
+        (version_after,) = cur.fetchone()
+        cur.execute("SELECT count(*) FROM cart_items WHERE cart_id = %s", (cart["id"],))
+        (item_count,) = cur.fetchone()
+    assert version_after == version_before
+    assert item_count == 1, "the item must not have been removed"
+
+
+def test_get_cart_still_works_on_a_locked_cart(db_connection, session_id, nike_air_run_id):
+    """LOCKED blocks mutation, not viewing -- a customer can still see a
+    cart with a payment in flight."""
+    cart = cart_service.create_cart(db_connection, session_id)
+    cart = cart_service.add_item(
+        db_connection, cart_id=cart["id"], session_id=session_id,
+        product_id=nike_air_run_id, quantity=1,
+    )
+    with db_connection.cursor() as cur:
+        cur.execute("UPDATE carts SET status = 'LOCKED' WHERE id = %s", (cart["id"],))
+    db_connection.commit()
+
+    read_back = cart_service.get_cart(db_connection, cart["id"], session_id)
+    assert read_back["status"] == "LOCKED"
+    assert len(read_back["items"]) == 1

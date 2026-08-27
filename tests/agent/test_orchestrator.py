@@ -479,14 +479,19 @@ def test_full_flow_add_to_cart_confirm_purchase_request_payment_allow(
 
     with db_connection.cursor() as cur:
         cur.execute(
-            "SELECT o.status, o.amount_paise, c.status FROM orders o "
+            "SELECT o.status, o.amount_paise, c.status, o.razorpay_order_id FROM orders o "
             "JOIN carts c ON c.id = o.cart_id WHERE c.session_id = %s",
             (real_session_id,),
         )
-        order_status, order_amount, cart_status = cur.fetchone()
+        order_status, order_amount, cart_status, razorpay_order_id = cur.fetchone()
     assert order_status == "PENDING_PAYMENT"
     assert order_amount == price_paise
     assert cart_status == "LOCKED"
+    # Proves the monkeypatched fake_create_order was actually used, not
+    # the real Razorpay API (Day 7 fix -- create_payment's create_order
+    # default used to be bound at def-time, so this monkeypatch silently
+    # had no effect and every prior run of this test hit the real network).
+    assert razorpay_order_id == "order_orch_fake"
 
 
 def test_request_payment_through_orchestrator_blocks_on_mismatched_amount(

@@ -35,7 +35,32 @@ window between "ALLOW committed" and "orders row inserted" -- is handled
 defensively below (see the confirmation_id check) and documented as a
 remaining issue in the Day 6 report; closing it fully would need a UNIQUE
 constraint on orders.guard_decision_id, which docs/data-model.md does not
-specify, so it is not added here.
+specify, so it is not added here. The Day 6 -> Day 7 audit fired this
+exact race with real concurrent threads against the live database and
+confirmed it resolves safely (zero duplicate orders, zero duplicate
+Razorpay calls) -- see tests/payments/test_concurrency.py for the
+persisted version of that experiment.
+
+Day 7 adds mark_order_paid() and mark_order_failed(): deterministic,
+idempotent order-outcome transitions. Neither calls Razorpay -- both
+assume the caller has ALREADY separately determined the real outcome
+(Day 8's job, via a verified webhook or synchronous verify call); these
+functions only apply that outcome's DB-side consequences atomically.
+mark_order_paid() is the ONLY place in the codebase that ever writes
+products.stock (AD-10's atomic conditional decrement, one UPDATE per cart
+line, in the same transaction as the PAID/CONVERTED/CONSUMED writes).
+Deliberately NOT exposed via any new HTTP route in Day 7: architecture.md
+names exactly one synchronous transition mechanism
+(POST /payments/{order_id}/verify, payment-flow.md step 8a) and it
+requires verifying a Razorpay-issued signature to be safe -- building that
+route without the verification step would be exactly the "client-controlled
+payment status" vulnerability this codebase's own security review checks
+for, and building the verification itself is adjacent enough to "webhook
+signature verification" that Day 7's explicit exclusion of that covers it
+in spirit too. mark_order_paid/mark_order_failed are the complete Day 7
+deliverable as plain, directly-callable, fully-tested service functions --
+"exercised" by tests now, and callable unchanged by whatever verified
+caller Day 8 builds.
 """
 
 import psycopg
@@ -56,6 +81,14 @@ class CartLockConflictError(Exception):
 
 
 class RazorpayOrderCreationError(Exception):
+    pass
+
+
+class OrderNotFoundError(Exception):
+    pass
+
+
+class StockDecrementFailedError(Exception):
     pass
 
 
@@ -125,14 +158,33 @@ def create_payment(
     session_id: str,
     requested_amount_paise: int,
     idempotency_ref: str | None = None,  # currently inert -- see module docstring
-    create_order=razorpay_client.create_order,
+    create_order=None,
 ) -> dict:
     """Returns a plain dict, discriminated by "decision": "ALLOW" | "BLOCK"
     -- matching this codebase's convention of services returning dicts and
     the API layer (apps/api/schemas/payments.py) validating them into
     typed responses. `create_order` is injectable so callers (this
     module's own tests, and nothing else) can avoid the real network
-    without touching this function's logic."""
+    without touching this function's logic.
+
+    Defaults to None, resolved to razorpay_client.create_order INSIDE the
+    function body (Day 7 fix) rather than as `create_order=
+    razorpay_client.create_order` in the signature -- a signature default
+    is evaluated exactly once, at module-import time, and permanently
+    binds to whatever razorpay_client.create_order was at that moment.
+    monkeypatch.setattr(razorpay_client, "create_order", fake) run by a
+    test AFTER import therefore never takes effect on that bound default:
+    every call still silently reaches the real function, and therefore
+    the real Razorpay network, defeating the mock entirely. Confirmed live
+    in this exact codebase (Day 7 audit): tests/agent/test_tools.py's and
+    tests/agent/test_orchestrator.py's request_payment tests used exactly
+    this (broken) monkeypatch pattern and were silently hitting the real
+    Razorpay Test Mode API on every run. Resolving the default inside the
+    function body re-reads the module attribute on every call, which is
+    what makes monkeypatch actually work."""
+    if create_order is None:
+        create_order = razorpay_client.create_order
+
     # get_current_cart (not get_active_cart): a duplicate/retried request
     # for a cart this SAME session already locked must still find it --
     # see that function's docstring.
@@ -249,3 +301,120 @@ def create_payment(
         "currency": order_row["currency"],
         "razorpay_key_id": merchant["razorpay_key_id"],
     }
+
+
+def _get_order_or_raise(conn: psycopg.Connection, order_id: str) -> dict:
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT id, cart_id, confirmation_id, status FROM orders WHERE id = %s",
+            (order_id,),
+        )
+        order = cur.fetchone()
+    if order is None:
+        raise OrderNotFoundError(f"no such order: {order_id}")
+    return order
+
+
+def mark_order_paid(conn: psycopg.Connection, order_id: str) -> dict:
+    """Deterministic, idempotent PAID transition. Does NOT call Razorpay --
+    the caller (Day 8: a signature-verified webhook or synchronous verify
+    step) is responsible for having already established that this order's
+    payment genuinely succeeded; this function only applies the DB-side
+    consequences of that outcome, atomically.
+
+    Idempotent: PAID and FAILED are both terminal (data-model.md's orders
+    section: "PAID and FAILED are terminal. A webhook or reconciliation
+    result arriving for an order already in a terminal state is a no-op").
+    Calling this on an already-PAID order is a pure no-op (does not
+    re-decrement stock). Calling it on an already-FAILED order is also a
+    no-op -- nothing in data-model.md's legal-transitions list allows
+    FAILED -> PAID, so this is treated as terminal/no-op rather than
+    inventing a reversal transition.
+
+    Stock decrement (AD-10): one atomic conditional UPDATE per cart line,
+    `WHERE stock >= quantity`, all inside the SAME transaction as the
+    order/cart/confirmation writes below -- this is the ONLY place in the
+    codebase that ever writes products.stock. If ANY line's conditional
+    UPDATE affects zero rows (oversold between confirm-time and pay-time,
+    despite AgentGuard's earlier inventory check having passed), the whole
+    transaction is rolled back: no partial decrement, order stays
+    non-terminal, cart stays LOCKED, confirmation stays ACTIVE -- nothing
+    is marked PAID for a purchase that can't actually be fulfilled."""
+    order = _get_order_or_raise(conn, order_id)
+    if order["status"] in ("PAID", "FAILED"):
+        return {"status": order["status"], "changed": False}
+
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT ci.product_id, ci.quantity, p.name FROM cart_items ci "
+            "JOIN products p ON p.id = ci.product_id WHERE ci.cart_id = %s",
+            (order["cart_id"],),
+        )
+        items = cur.fetchall()
+
+    try:
+        with conn.cursor() as cur:
+            for item in items:
+                cur.execute(
+                    "UPDATE products SET stock = stock - %s WHERE id = %s AND stock >= %s",
+                    (item["quantity"], item["product_id"], item["quantity"]),
+                )
+                if cur.rowcount == 0:
+                    raise StockDecrementFailedError(
+                        f"insufficient stock for '{item['name']}' at payment time "
+                        f"(requested {item['quantity']})"
+                    )
+
+            cur.execute(
+                "UPDATE orders SET status = 'PAID', updated_at = now() WHERE id = %s",
+                (order_id,),
+            )
+            cur.execute(
+                "UPDATE carts SET status = 'CONVERTED', updated_at = now() WHERE id = %s",
+                (order["cart_id"],),
+            )
+            cur.execute(
+                "UPDATE customer_confirmations SET status = 'CONSUMED' WHERE id = %s",
+                (order["confirmation_id"],),
+            )
+        conn.commit()
+    except Exception:
+        # Rolls back EVERY write above, including any stock decrements
+        # already applied earlier in this same loop -- nothing commits
+        # until the single conn.commit() at the end, so a failure on cart
+        # line 3 of 5 correctly undoes lines 1-2 as well, not just line 3.
+        conn.rollback()
+        raise
+
+    return {"status": "PAID", "changed": True}
+
+
+def mark_order_failed(conn: psycopg.Connection, order_id: str) -> dict:
+    """Deterministic, idempotent FAILED transition. Never touches
+    products.stock (nothing was ever decremented for a non-PAID order) and
+    never consumes the confirmation (the customer may still retry with the
+    same confirmation, if it's still ACTIVE/unexpired). Idempotent the
+    same way as mark_order_paid: PAID and FAILED are both terminal, so
+    calling this on either is a no-op -- in particular, an already-PAID
+    order is never reversed to FAILED by this function."""
+    order = _get_order_or_raise(conn, order_id)
+    if order["status"] in ("PAID", "FAILED"):
+        return {"status": order["status"], "changed": False}
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE orders SET status = 'FAILED', updated_at = now() WHERE id = %s",
+                (order_id,),
+            )
+            cur.execute(
+                "UPDATE carts SET status = 'ACTIVE', updated_at = now() "
+                "WHERE id = %s AND status = 'LOCKED'",
+                (order["cart_id"],),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+    return {"status": "FAILED", "changed": True}

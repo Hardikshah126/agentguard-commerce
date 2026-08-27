@@ -637,6 +637,42 @@ def test_request_payment_tool_succeeds_with_the_correct_amount(db_connection, ca
     assert "razorpay_key_id" not in result
     assert "razorpay_order_id" not in result
 
+    # Proves the monkeypatched fake_create_order was actually used, not
+    # the real Razorpay API (Day 7 fix -- see create_payment's create_order
+    # parameter docstring).
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT razorpay_order_id FROM orders WHERE id = %s", (result["order_id"],))
+        assert cur.fetchone()[0] == "order_test_fake"
+
+
+def test_request_payment_tool_sanitizes_a_razorpay_failure(db_connection, cart_session_id, monkeypatch):
+    """A Razorpay/network failure must reach the model as a plain,
+    fixed {"error": ...} -- never execute_tool's generic
+    f"{type(exc).__name__}: {exc}" formatting, which would put the raw
+    provider/network exception text in front of the model (Day 7)."""
+    from services.payments import service as payments_service
+
+    def failing_create_order(*, amount_paise, currency, receipt):
+        raise ConnectionError("simulated Razorpay outage: connection reset by peer")
+
+    monkeypatch.setattr(payments_service.razorpay_client, "create_order", failing_create_order)
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id FROM products WHERE name = 'Nike Air Run'")
+        (product_id,) = cur.fetchone()
+
+    added = execute_add_to_cart(
+        db_connection, {"product_id": str(product_id), "size": None, "quantity": 1}, cart_session_id,
+    )
+    execute_confirm_purchase(db_connection, {}, cart_session_id)
+
+    result = execute_request_payment(
+        db_connection, {"requested_amount_rupees": added["total_paise"] / 100, "idempotency_ref": None},
+        cart_session_id,
+    )
+
+    assert result == {"error": "Payment could not be started right now. Please try again shortly."}
+
 
 def test_request_payment_tool_requires_a_session():
     result = execute_tool(

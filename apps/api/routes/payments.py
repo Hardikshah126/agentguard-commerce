@@ -15,6 +15,8 @@ services/agent/tools.py's execute_request_payment calls create_payment()
 directly, bypassing this HTTP layer entirely.
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from psycopg import Connection
 
@@ -25,6 +27,8 @@ from services.cart import service as cart_service
 from services.checkout import service as checkout_service
 from services.payments import service as payments_service
 from services.session.service import SessionContext
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["payments"])
 
@@ -74,7 +78,17 @@ def _handle_payment_errors(fn, *args, **kwargs):
     except payments_service.CartLockConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except payments_service.RazorpayOrderCreationError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        # Never return str(exc) here -- it can carry the underlying
+        # provider/network exception's raw text (connection errors,
+        # partial response bodies, etc.), which has no reason to reach a
+        # client. Same "log the real detail server-side, return a fixed
+        # safe message" discipline as apps/api/routes/agent.py's handling
+        # of an LLM provider failure (Day 4 audit finding B1).
+        logger.error("Razorpay order creation failed: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=502,
+            detail="Payment could not be started right now. Please try again shortly.",
+        )
 
 
 @router.post("/payments/create")
