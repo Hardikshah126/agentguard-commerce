@@ -36,6 +36,19 @@ class Settings(BaseSettings):
     groq_api_key: str | None = None
     groq_model: str = "openai/gpt-oss-120b"
 
+    # Day 11: the merchant dashboard's only credential. Deliberately not a
+    # second authentication *system* -- same bearer-token mechanics as
+    # sessions.session_token_hash (apps/api/auth.py), just a second
+    # principal (the merchant, not a customer) compared against a single
+    # static shared secret rather than a per-row DB lookup, since this MVP
+    # has exactly one merchant and no merchant login/signup flow at all
+    # (docs/security.md section 2 only ever specifies customer/session and
+    # Razorpay-webhook auth). Read only by apps/api/auth.py's
+    # require_merchant. Never logged, never returned to the frontend, never
+    # passed to the AI agent -- same isolation discipline as the Razorpay
+    # keys above.
+    dashboard_token: str | None = None
+
 
 @lru_cache
 def get_settings() -> Settings:

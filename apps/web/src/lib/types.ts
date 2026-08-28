@@ -118,3 +118,96 @@ export interface PaymentVerifyResult {
   status: "PAID" | "FAILED" | "PENDING_PAYMENT" | "PROCESSING" | "UNKNOWN" | "CANCELLED";
   changed: boolean;
 }
+
+/**
+ * Day 11 merchant dashboard. Mirrors apps/api/schemas/dashboard.py --
+ * every *_paise field is an integer, never formatted here (use
+ * formatPaiseAsRupees at the point of display, same rule as every other
+ * type in this file).
+ */
+export interface DashboardSummary {
+  total_orders: number;
+  paid_orders: number;
+  failed_orders: number;
+  blocked_transactions: number;
+  total_revenue_paise: number;
+  average_order_value_paise: number;
+  inventory_items: number;
+  low_stock_items: number;
+  active_carts: number;
+  converted_carts: number;
+}
+
+export interface RevenuePeriod {
+  period: string;
+  revenue_paise: number;
+}
+
+export interface BlockReason {
+  reason: string;
+  count: number;
+}
+
+export interface AgentGuardSummary {
+  total_evaluations: number;
+  allow_count: number;
+  block_count: number;
+  top_block_reasons: BlockReason[];
+  /** Not tracked anywhere in this codebase -- see services/analytics/
+   * service.py's get_agentguard_summary docstring. Always null; render as
+   * "not tracked", never as 0. */
+  average_evaluation_latency_ms: number | null;
+  transaction_limit_violations: number;
+  cart_integrity_mismatches: number;
+  inventory_failures: number;
+  consent_failures: number;
+  agent_permission_failures: number;
+  idempotency_failures: number;
+}
+
+/** The six checks AgentGuard always records, in the fixed order
+ * services/agentguard/evaluate.py's CHECK_NAMES defines them. */
+export type AgentGuardCheckName =
+  | "agent_permission"
+  | "customer_consent"
+  | "cart_integrity"
+  | "inventory"
+  | "transaction_limit"
+  | "idempotency";
+
+/** Mirrors apps/api/schemas/dashboard.py's DecisionOut -- a guard_decisions
+ * row exactly as stored, never recomputed. `checks`/`reasons` come
+ * straight from the DB; see that schema's own comment on why `reasons` is
+ * a flat list rather than one-per-check (no such column exists). */
+export interface AgentGuardDecision {
+  id: string;
+  created_at: string;
+  customer_id: string;
+  customer_label: string;
+  decision: "ALLOW" | "BLOCK";
+  authoritative_amount_paise: number;
+  requested_amount_paise: number | null;
+  difference_paise: number | null;
+  cart_id: string;
+  cart_version: number;
+  idempotency_key: string;
+  checks: Record<AgentGuardCheckName, "PASS" | "FAIL">;
+  reasons: string[];
+}
+
+export interface DecisionsPage {
+  decisions: AgentGuardDecision[];
+  total_count: number;
+}
+
+export interface InventoryItem {
+  product_id: string;
+  name: string;
+  stock: number;
+  low_stock: boolean;
+}
+
+export interface Inventory {
+  items: InventoryItem[];
+  low_stock_threshold: number;
+}

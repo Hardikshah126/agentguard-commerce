@@ -17,9 +17,12 @@ Neither variant trusts a client-supplied session_id/customer_id for
 authorization (AD-09) -- the only input is the bearer token itself.
 """
 
+import hmac
+
 from fastapi import Depends, Header, HTTPException
 from psycopg import Connection
 
+from apps.api.config import get_settings
 from apps.api.db import get_connection
 from services.session.service import SessionContext, create_session, resolve_session
 
@@ -74,3 +77,24 @@ def resolve_or_create_session(
 
     raw_token, context = create_session(conn)
     return context, raw_token
+
+
+def require_merchant(authorization: str | None = Header(default=None)) -> None:
+    """Day 11: the merchant dashboard's auth gate (apps/api/routes/
+    dashboard.py). NOT a variant of require_session above -- a session
+    token authenticates one customer against their own cart/order
+    (ownership-checked per-resource); the dashboard shows merchant-wide
+    data across every customer, which a customer session has no legitimate
+    reason to see. Compares the presented bearer token against
+    Settings.dashboard_token with hmac.compare_digest (constant-time, same
+    discipline this codebase already applies to Razorpay's own signature
+    checks via razorpay.Utility) -- both "no token configured" and "wrong
+    token" return the identical 401, so an unauthenticated caller cannot
+    distinguish a misconfigured deployment from a bad guess (docs/
+    security.md: reject, don't explain)."""
+    settings = get_settings()
+    token = _extract_bearer_token(authorization)
+    if not token or not settings.dashboard_token or not hmac.compare_digest(
+        token, settings.dashboard_token
+    ):
+        raise HTTPException(status_code=401, detail="invalid or missing dashboard token")
