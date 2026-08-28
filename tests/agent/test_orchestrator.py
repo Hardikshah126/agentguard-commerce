@@ -51,6 +51,12 @@ def real_session_id(db_connection):
 
 
 def test_single_turn_search_returns_real_products(db_connection):
+    """brand=Nike matches 3 real products as of the Day 11.5 catalog
+    expansion (originally just Nike Air Run) -- this test's actual
+    invariant is "returns real products from the DB for a brand filter",
+    not a specific historical count, so it checks that every returned
+    product is genuinely Nike-branded and that the originally-seeded Nike
+    Air Run is among them, rather than assuming it's the only result."""
     llm = FakeLLMProvider([
         tool_call_response("search_products", {
             "category": None, "brand": "Nike", "max_price_rupees": None,
@@ -67,8 +73,9 @@ def test_single_turn_search_returns_real_products(db_connection):
     )
 
     assert result.reply == "The Nike Air Run is a great daily trainer."
-    assert len(result.products) == 1
-    assert result.products[0]["name"] == "Nike Air Run"
+    assert len(result.products) == 3
+    assert all(p["brand"] == "Nike" for p in result.products)
+    assert "Nike Air Run" in {p["name"] for p in result.products}
     assert result.session_id  # a session id was generated
 
 

@@ -215,14 +215,18 @@ def test_agent_module_imports_only_the_payments_orchestration_function():
 # --- Tool execution returns real, authoritative catalog data -------------
 
 def test_search_products_tool_returns_real_products_matching_the_database(db_connection):
+    """brand=Nike matches 3 products as of the Day 11.5 catalog expansion
+    (Nike Air Run from the original seed, plus Nike Pegasus Trainer and
+    Nike Downshifter Walker) -- finds Nike Air Run specifically among the
+    results and checks its fields, rather than assuming it's the only or
+    first match."""
     with db_connection.cursor() as cur:
         cur.execute("SELECT id, price_paise FROM products WHERE name = %s", ("Nike Air Run",))
         db_id, db_price_paise = cur.fetchone()
 
     result = execute_search_products(db_connection, {"brand": "Nike"})
-    assert result["count"] == 1
-    product = result["products"][0]
-    assert product["id"] == str(db_id)
+    assert result["count"] == 3
+    product = next(p for p in result["products"] if p["id"] == str(db_id))
     assert product["price_paise"] == db_price_paise
     assert product["price_rupees"] == db_price_paise / 100
 

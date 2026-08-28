@@ -82,9 +82,22 @@ def test_urbankicks_agent_seeded_active(db_connection):
     assert status == "active"
 
 
-def test_five_products_seeded(db_connection):
-    (count,) = db_connection.execute("SELECT count(*) FROM products").fetchone()
-    assert count == 5
+def test_original_five_products_from_seed_day1_still_present(db_connection):
+    """The live products table's total count is no longer exactly 5 as of
+    Day 11.5 (database/seed/seed_day11_5_catalog_expansion.py adds 10 more,
+    additively, to the same table) -- asserting a bare total count here
+    would make this Day-1-scoped test file assert something Day 11.5 owns,
+    not Day 1. The invariant this test actually cares about (seed_day1.py's
+    own 5 products exist) is both preserved and more precisely checked by
+    asserting their names are present, rather than a count that could pass
+    even if the wrong 5 rows existed."""
+    names = {
+        row[0] for row in db_connection.execute("SELECT name FROM products").fetchall()
+    }
+    assert {
+        "Nike Air Run", "Adidas Runner", "Puma Velocity",
+        "Performance Socks", "Running Bottle",
+    }.issubset(names)
 
 
 @pytest.mark.parametrize(

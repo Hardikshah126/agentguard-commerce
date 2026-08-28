@@ -9,12 +9,31 @@ import uuid
 
 import pytest
 
-MERCHANT_PRODUCT_NAMES = {
+ORIGINAL_MERCHANT_PRODUCT_NAMES = {
     "Nike Air Run",
     "Adidas Runner",
     "Puma Velocity",
     "Performance Socks",
     "Running Bottle",
+}
+
+# Day 11.5 (database/seed/seed_day11_5_catalog_expansion.py) added 10 more
+# products to the same live catalog, additively -- the original 5 above are
+# unchanged (still present, same ids/prices/etc.) but are no longer the
+# WHOLE catalog. MERCHANT_PRODUCT_NAMES reflects the full, current seeded
+# set for tests whose actual invariant is "every active seeded product",
+# not "only the original 5".
+MERCHANT_PRODUCT_NAMES = ORIGINAL_MERCHANT_PRODUCT_NAMES | {
+    "Nike Pegasus Trainer",
+    "Reebok Street Sneaker",
+    "Nike Downshifter Walker",
+    "Puma Flex Walker",
+    "Adidas Gym Trainer",
+    "Under Armour Core Trainer",
+    "Casual Canvas Sneaker",
+    "Ankle Compression Socks",
+    "Gym Duffel Bag",
+    "Adjustable Dumbbell Set 5kg",
 }
 
 
@@ -61,7 +80,7 @@ def test_search_with_no_filters_returns_all_active_seeded_products(client):
     response = client.get("/catalog/search")
     assert response.status_code == 200
     body = response.json()
-    assert body["count"] == 5
+    assert body["count"] == 15
     assert _names(body) == MERCHANT_PRODUCT_NAMES
 
 
@@ -73,36 +92,56 @@ def test_search_filters_by_category(client):
 
 
 def test_search_filters_by_brand(client):
+    """Nike Air Run (original seed) plus Nike Pegasus Trainer and Nike
+    Downshifter Walker (Day 11.5 catalog expansion) -- all three, and only
+    Nike-branded products."""
     response = client.get("/catalog/search", params={"brand": "Nike"})
     body = response.json()
-    assert body["count"] == 1
-    assert _names(body) == {"Nike Air Run"}
+    assert body["count"] == 3
+    assert _names(body) == {"Nike Air Run", "Nike Pegasus Trainer", "Nike Downshifter Walker"}
 
 
 def test_search_filters_by_max_price_paise(client):
     response = client.get("/catalog/search", params={"max_price_paise": 449_900})
     body = response.json()
-    assert body["count"] == 4
+    assert body["count"] == 12
     assert _names(body) == {
         "Adidas Runner", "Nike Air Run", "Performance Socks", "Running Bottle",
+        # Day 11.5 catalog expansion additions at or under this price point:
+        "Ankle Compression Socks", "Gym Duffel Bag", "Casual Canvas Sneaker",
+        "Adjustable Dumbbell Set 5kg", "Reebok Street Sneaker", "Puma Flex Walker",
+        "Nike Downshifter Walker", "Adidas Gym Trainer",
     }
     for product in body["results"]:
         assert product["price_paise"] <= 449_900
 
 
 def test_search_excludes_color(client):
-    """Running Bottle is the only seeded product with a Black variant."""
+    """Originally (5-product catalog) Running Bottle was the only seeded
+    product with a Black variant. Day 11.5's catalog expansion added
+    several more black-variant products (gym/training items, Reebok Street
+    Sneaker) -- this test's actual invariant is "products with a black
+    variant are excluded", not a specific historical count, so it's
+    updated to the current, verified set rather than pinned to a stale
+    number."""
     response = client.get("/catalog/search", params={"exclude_color": "black"})
     body = response.json()
-    assert body["count"] == 4
-    assert "Running Bottle" not in _names(body)
+    assert body["count"] == 6
+    names = _names(body)
+    assert "Running Bottle" not in names
+    assert names == {
+        "Nike Downshifter Walker", "Casual Canvas Sneaker", "Performance Socks",
+        "Nike Air Run", "Adidas Runner", "Puma Velocity",
+    }
 
 
 def test_search_includes_color(client):
+    """Adidas Runner and Puma Velocity (original seed) plus Nike
+    Downshifter Walker, "Grey/White" (Day 11.5 catalog expansion)."""
     response = client.get("/catalog/search", params={"color": "grey"})
     body = response.json()
-    assert body["count"] == 2
-    assert _names(body) == {"Adidas Runner", "Puma Velocity"}
+    assert body["count"] == 3
+    assert _names(body) == {"Adidas Runner", "Puma Velocity", "Nike Downshifter Walker"}
 
 
 def test_search_availability_filter_excludes_out_of_stock(client, temp_product):
@@ -216,17 +255,18 @@ def test_search_ignores_client_supplied_price_override_attempts(client, db_conne
     """The API must never let a caller inject/override an authoritative
     price -- there is no price-accepting parameter on this endpoint at all,
     and extraneous query params are simply ignored by FastAPI, not bound to
-    anything that reaches the query."""
+    anything that reaches the query. brand=Nike now matches 3 products
+    (Day 11.5 catalog expansion added 2 more) -- checks every result
+    against its real DB price, not just a single assumed index."""
     with db_connection.cursor() as cur:
-        cur.execute(
-            "SELECT price_paise FROM products WHERE name = %s", ("Nike Air Run",)
-        )
-        (real_price_paise,) = cur.fetchone()
+        cur.execute("SELECT id, price_paise FROM products WHERE brand ILIKE %s", ("Nike",))
+        real_prices = {str(row[0]): row[1] for row in cur.fetchall()}
 
     response = client.get(
         "/catalog/search",
         params={"brand": "Nike", "price_paise": 1, "price": 1, "amount": 1},
     )
     body = response.json()
-    assert body["count"] == 1
-    assert body["results"][0]["price_paise"] == real_price_paise
+    assert body["count"] == 3
+    for product in body["results"]:
+        assert product["price_paise"] == real_prices[product["id"]]
