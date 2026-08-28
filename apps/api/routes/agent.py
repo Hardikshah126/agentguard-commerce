@@ -15,7 +15,7 @@ session after the turn.
 import logging
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from google.genai.errors import APIError
+from groq import APIError
 from psycopg import Connection
 
 from apps.api.auth import resolve_or_create_session
@@ -23,7 +23,7 @@ from apps.api.db import get_connection
 from apps.api.schemas.agent import ChatRequest, ChatResponse
 from apps.api.schemas.cart import CartOut
 from apps.api.schemas.catalog import ProductOut
-from services.agent.llm import GeminiLLMProvider, LLMProvider
+from services.agent.llm import GroqLLMProvider, LLMProvider
 from services.agent.orchestrator import SessionStore, run_turn
 from services.cart import service as cart_service
 from services.session.service import SessionContext
@@ -48,11 +48,11 @@ def _get_db():
 
 def get_llm_provider() -> LLMProvider:
     """Overridden in tests via app.dependency_overrides -- see
-    tests/agent/fakes.py. Constructing GeminiLLMProvider() here (not at
-    import time) means a missing GEMINI_API_KEY only breaks requests
+    tests/agent/fakes.py. Constructing GroqLLMProvider() here (not at
+    import time) means a missing GROQ_API_KEY only breaks requests
     that actually reach this endpoint, never app startup or unrelated
     routes -- same principle as apps/api/db.py's lazy connections."""
-    return GeminiLLMProvider()
+    return GroqLLMProvider()
 
 
 def get_session_store() -> SessionStore:
@@ -83,19 +83,26 @@ def chat(
             user_message=request.message,
         )
     except RuntimeError as exc:
-        # e.g. GEMINI_API_KEY not configured -- a real, expected-in-this-
+        # e.g. GROQ_API_KEY not configured -- a real, expected-in-this-
         # environment failure mode, not a 500-worthy bug.
         raise HTTPException(status_code=503, detail=str(exc))
     except APIError as exc:
         # The LLM provider call itself failed (rate limit, deprecated/
-        # unavailable model, transient outage, etc.) -- a real,
-        # expected-in-production failure of a third-party dependency, not
-        # an application bug. Log the real exception server-side for
-        # debugging; the client only ever gets a fixed, safe message --
-        # exc's own message/response body can contain provider-internal
-        # detail (model names, request ids) that has no reason to reach a
-        # customer, per docs/security.md's "no internal detail to the
-        # client" discipline applied to the LLM boundary, not just Razorpay.
+        # unavailable model, auth failure, transient outage, timeout,
+        # etc.) -- a real, expected-in-production failure of a
+        # third-party dependency, not an application bug. groq.APIError
+        # is the base class for every error the installed SDK raises
+        # (confirmed by reading its source: AuthenticationError,
+        # RateLimitError, NotFoundError, PermissionDeniedError,
+        # InternalServerError, APIConnectionError/APITimeoutError all
+        # derive from it) -- the same pattern the original Gemini
+        # provider used (google.genai.errors.APIError), just a different
+        # package. Log the real exception server-side for debugging; the
+        # client only ever gets a fixed, safe message -- exc.body/
+        # exc.message can contain provider-internal detail that has no
+        # reason to reach a customer, per docs/security.md's "no internal
+        # detail to the client" discipline applied to the LLM boundary,
+        # not just Razorpay.
         logger.error("LLM provider call failed: %s", exc, exc_info=True)
         raise HTTPException(
             status_code=503,

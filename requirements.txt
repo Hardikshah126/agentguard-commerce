@@ -12,8 +12,11 @@ python-dotenv>=1.0,<2
 # Day 1 Razorpay smoke test (scripts/spike_razorpay.py)
 razorpay>=1.4,<2
 
-# Day 3 AI shopping agent (services/agent/llm.py)
-google-genai>=2.0,<3
+# Day 3 AI shopping agent (services/agent/llm.py). Groq (GroqCloud), not
+# xAI's Grok -- a different provider entirely. Migrated from google-genai
+# (Gemini, deprecated for this account) via a brief xai-sdk detour; see
+# git history for both migration reports.
+groq>=1.7,<2
 
 # Testing
 pytest>=8.3,<9

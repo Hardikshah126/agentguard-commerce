@@ -1,7 +1,7 @@
 """A scripted LLMProvider test double.
 
 Used to test the orchestrator's tool-dispatch loop, session handling, and
-the /agent/chat endpoint deterministically -- without GEMINI_API_KEY.
+the /agent/chat endpoint deterministically -- without GROQ_API_KEY.
 This proves the wiring (tool execution against the real DB, argument
 validation, history threading, response assembly); it is explicitly NOT a
 substitute for testing real natural-language understanding, which needs an
@@ -27,13 +27,15 @@ class FakeLLMProvider(LLMProvider):
 class FailingLLMProvider(LLMProvider):
     """Simulates a live provider-side failure (rate limit, deprecated
     model, transient outage) rather than a scripted response -- used to
-    test apps/api/routes/agent.py's handling of a real
-    google.genai.errors.APIError surfacing from create_message, as
-    reproduced against the live Gemini API when gemini-2.5-flash returned
-    a 404 "no longer available to new users" (Day 4 audit finding B1).
-    Raises the exact exception instance given, so a test can assert on
-    the specific provider error shape (e.g. ClientError) it's guarding
-    against."""
+    test apps/api/routes/agent.py's handling of a provider error
+    surfacing from create_message (currently groq.APIError, the base
+    class every error the installed Groq SDK raises derives from;
+    originally reproduced against the live Gemini API when
+    gemini-2.5-flash returned a 404 "no longer available to new users",
+    Day 4 audit finding B1 -- the underlying provider changed twice
+    since, the finding and its regression coverage did not). Raises the
+    exact exception instance given, so a test can assert on the specific
+    provider error shape it's guarding against."""
 
     def __init__(self, exc: Exception):
         self._exc = exc

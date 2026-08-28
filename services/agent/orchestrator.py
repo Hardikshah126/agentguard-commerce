@@ -3,9 +3,10 @@
 This is the only place in the codebase that drives a multi-turn LLM/tool
 exchange. It depends only on the LLMProvider interface (services/agent/llm.py)
 and the deterministic tool layer (services/agent/tools.py) -- never on a
-provider SDK's types directly (currently Gemini's `google.genai`; this file
-did not change when the provider was swapped from Anthropic), and never
-directly on services/cart, services/checkout, services/payments, or
+provider SDK's types directly (currently GroqCloud's `groq`, previously
+xAI's `xai_sdk` and, before that, Google's `google.genai`; this file did
+not change for any provider swap -- Anthropic -> Gemini -> Grok -> Groq),
+and never directly on services/cart, services/checkout, services/payments, or
 services/agentguard themselves -- this module only ever reaches any of
 them through execute_tool's dispatch, the same as every other tool
 (request_payment included, as of Day 6). It never imports the Razorpay

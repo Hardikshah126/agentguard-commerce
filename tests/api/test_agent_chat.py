@@ -3,16 +3,18 @@
 Two tiers, deliberately kept separate:
   - Deterministic tests below use a FakeLLMProvider (dependency-injected via
     FastAPI's app.dependency_overrides) so they run without
-    GEMINI_API_KEY and never call a real model.
-  - test_real_llm_end_to_end_against_seeded_catalog is the actual
+    GROQ_API_KEY and never call a real model.
+  - test_real_groq_end_to_end_against_seeded_catalog is the actual
     integration test the Day 3 spec asks for -- it calls the real
-    Gemini API. It SKIPS (not passes, not fails) when
-    GEMINI_API_KEY isn't configured, per the instruction not to
+    Groq API. It SKIPS (not passes, not fails) when
+    GROQ_API_KEY isn't configured, per the instruction not to
     fabricate an LLM success.
 """
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from groq import APIStatusError
 
 from apps.api.main import app
 from apps.api.routes import agent as agent_routes
@@ -121,25 +123,31 @@ def test_chat_endpoint_returns_503_when_gemini_key_not_configured(monkeypatch):
 
 # --- Day 4 audit fix B1: graceful handling of a live LLM provider failure -
 #
-# Reproduced live against the real Gemini API (Day 4 audit): a deprecated/
-# unavailable model returns google.genai.errors.ClientError, which is not a
-# RuntimeError, so it previously reached FastAPI's default handler as an
-# unhandled 500 -- exposing a raw traceback instead of a safe error.
+# Originally reproduced live against the real Gemini API (Day 4 audit): a
+# deprecated/unavailable model returned google.genai.errors.ClientError,
+# which is not a RuntimeError, so it previously reached FastAPI's default
+# handler as an unhandled 500 -- exposing a raw traceback instead of a safe
+# error. Re-verified against the current provider (GroqCloud's `groq` SDK,
+# a Stainless-generated OpenAI-compatible client -- every HTTP error it
+# raises derives from groq.APIError / groq.APIStatusError).
 
-def test_chat_endpoint_returns_503_on_llm_provider_client_error():
-    """google.genai.errors.ClientError (e.g. the real 404 'model no longer
-    available to new users' this was reproduced with) must become a clean
-    503, not an unhandled 500."""
-    from google.genai.errors import ClientError
 
-    exc = ClientError(
-        404,
-        {"error": {"code": 404, "message": (
-            "This model models/gemini-2.5-flash is no longer available to "
-            "new users. Please update your code to use "
-            "models/gemini-3.6-flash for the latest features and improvements."
-        ), "status": "NOT_FOUND"}},
-    )
+def _fake_groq_status_error(status_code: int, message: str) -> APIStatusError:
+    """A real groq.APIStatusError, constructed the same way the SDK's own
+    error-handling code does (confirmed by reading its source:
+    APIStatusError.__init__(message, *, response: httpx.Response, body)),
+    with a synthetic httpx.Response standing in for a real HTTP round
+    trip -- no network call needed to produce a realistic error shape."""
+    request = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    response = httpx.Response(status_code=status_code, request=request)
+    return APIStatusError(message, response=response, body={"error": {"message": message}})
+
+
+def test_chat_endpoint_returns_503_on_llm_provider_auth_error():
+    """groq.APIStatusError (401, e.g. an invalid/revoked GROQ_API_KEY)
+    must become a clean 503, not an unhandled 500, and must never leak
+    the provider's own error text."""
+    exc = _fake_groq_status_error(401, "Incorrect API key provided")
     app.dependency_overrides[agent_routes.get_llm_provider] = lambda: FailingLLMProvider(exc)
     try:
         client = TestClient(app)
@@ -154,16 +162,16 @@ def test_chat_endpoint_returns_503_on_llm_provider_client_error():
         "The shopping assistant is temporarily unavailable. Please try again shortly."
     )
     body_text = response.text.lower()
-    for leaked in ("gemini-2.5-flash", "gemini-3.6-flash", "not_found", "traceback", "clienterror"):
+    for leaked in ("incorrect api key", "traceback", "apistatuserror", "401"):
         assert leaked not in body_text, f"response leaked internal detail: {leaked!r}"
 
 
-def test_chat_endpoint_returns_503_on_llm_provider_server_error():
-    """google.genai.errors.ServerError (the 5xx sibling of ClientError,
-    e.g. a transient provider outage) must be handled the same way."""
-    from google.genai.errors import ServerError
-
-    exc = ServerError(503, {"error": {"code": 503, "message": "backend unavailable", "status": "UNAVAILABLE"}})
+def test_chat_endpoint_returns_503_on_llm_provider_rate_limit_error():
+    """groq.APIStatusError (429, a provider rate limit) must be handled
+    the same way -- the exact real failure mode encountered during this
+    project's own Gemini migration testing, now re-verified against the
+    current provider's own error shape."""
+    exc = _fake_groq_status_error(429, "Rate limit reached, please try again later")
     app.dependency_overrides[agent_routes.get_llm_provider] = lambda: FailingLLMProvider(exc)
     try:
         client = TestClient(app)
@@ -175,33 +183,51 @@ def test_chat_endpoint_returns_503_on_llm_provider_server_error():
     assert response.json()["detail"] == (
         "The shopping assistant is temporarily unavailable. Please try again shortly."
     )
-    assert "backend unavailable" not in response.text.lower()
+    assert "rate limit reached" not in response.text.lower()
+
+
+def test_chat_endpoint_returns_503_on_llm_provider_server_error():
+    """groq.APIStatusError (500/503, a transient provider outage) must be
+    handled the same way."""
+    exc = _fake_groq_status_error(503, "The model is currently overloaded")
+    app.dependency_overrides[agent_routes.get_llm_provider] = lambda: FailingLLMProvider(exc)
+    try:
+        client = TestClient(app)
+        response = client.post("/agent/chat", json={"message": "hello"})
+    finally:
+        app.dependency_overrides.pop(agent_routes.get_llm_provider, None)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == (
+        "The shopping assistant is temporarily unavailable. Please try again shortly."
+    )
+    assert "currently overloaded" not in response.text.lower()
 
 
 # --- Real end-to-end integration tests (Day 3 spec requirement) ----------
 #
-# Both tests below exercise the full real chain: user message -> Gemini ->
+# Both tests below exercise the full real chain: user message -> Grok ->
 # function call -> real catalog tool (services/agent/tools.py, real DB) ->
-# tool result -> Gemini final response. Both SKIP (never fail, never fake
-# success) if GEMINI_API_KEY is not configured in this environment.
+# tool result -> Grok final response. Both SKIP (never fail, never fake
+# success) if GROK_API_KEY is not configured in this environment.
 
-def _require_gemini_key() -> None:
+def _require_groq_key() -> None:
     # Checks the resolved setting, not os.environ directly -- the key may
     # be configured only in .env (pydantic-settings reads that file
     # itself), which a bare os.environ.get would miss entirely.
     from apps.api.config import get_settings
 
     get_settings.cache_clear()
-    if not get_settings().gemini_api_key:
+    if not get_settings().groq_api_key:
         pytest.skip(
-            "GEMINI_API_KEY not configured -- real end-to-end agent "
+            "GROQ_API_KEY not configured -- real end-to-end agent "
             "test cannot run in this environment. See the provider-swap report."
         )
 
 
-def test_real_gemini_end_to_end_against_seeded_catalog(db_connection):
-    """The canonical demo query, against the real Gemini API."""
-    _require_gemini_key()
+def test_real_groq_end_to_end_against_seeded_catalog(db_connection):
+    """The canonical demo query, against the real Groq API."""
+    _require_groq_key()
 
     with db_connection.cursor() as cur:
         cur.execute("SELECT id FROM products WHERE active = true")
@@ -220,16 +246,19 @@ def test_real_gemini_end_to_end_against_seeded_catalog(db_connection):
             f"agent surfaced product id {product['id']} that does not exist "
             "in the seeded database -- possible hallucination"
         )
+        assert isinstance(product["price_paise"], int)
 
 
-def test_real_gemini_preference_refinement_across_turns(db_connection):
-    """Multi-turn refinement against the real Gemini API: initial query,
-    then a follow-up preference change in the same session. Not a strict
-    assertion on exact product sets (a real model's phrasing/tool-call
-    choices can vary turn to turn) -- asserts on what must always hold
-    regardless of exact wording: the session persists, and every product
-    surfaced across both turns is real."""
-    _require_gemini_key()
+def test_real_groq_preference_refinement_across_turns(db_connection):
+    """Multi-turn refinement against the real Groq API: initial query,
+    then a follow-up preference change in the same session -- confirms
+    tool results are replayed correctly on the second turn (the exact
+    thing services/agent/llm.py's message translation must get right).
+    Not a strict assertion on exact product sets (a real model's
+    phrasing/tool-call choices can vary turn to turn) -- asserts on what
+    must always hold regardless of exact wording: the session persists,
+    and every product surfaced across both turns is real."""
+    _require_groq_key()
 
     with db_connection.cursor() as cur:
         cur.execute("SELECT id FROM products WHERE active = true")

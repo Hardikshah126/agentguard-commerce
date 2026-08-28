@@ -1,15 +1,19 @@
 """LLM provider abstraction.
 
-One concrete provider (Google's Gemini) sits behind a small interface so
+One concrete provider (GroqCloud's Groq) sits behind a small interface so
 the orchestrator (services/agent/orchestrator.py) and the rest of the
-application never import the `google.genai` package or any Gemini-specific
-types directly -- they only see the normalized dataclasses below. This is
-what "keep the provider behind a small service abstraction" means in
-practice: swapping providers means writing one new class here, not touching
-the tool-dispatch loop, the tool schemas, or the API route. (This project
-switched from Anthropic's Claude to Gemini after the initial Day 3 build
-specifically to prove that boundary holds -- nothing outside this file
-changed to make that swap.)
+application never import the `groq` package or any Groq-specific types
+directly -- they only see the normalized dataclasses below. This is what
+"keep the provider behind a small service abstraction" means in practice:
+swapping providers means writing one new class here, not touching the
+tool-dispatch loop, the tool schemas, or the API route. (This project has
+swapped providers three times now without touching anything outside this
+file: Anthropic's Claude -> Google's Gemini after the initial Day 3 build,
+Gemini -> xAI's Grok after gemini-2.5-flash was deprecated for this
+account, and Grok -> Groq (GroqCloud) after the xAI account itself turned
+out to be blocked on account provisioning -- see the git history for all
+three migration reports. Groq and Grok are genuinely different products
+from different companies; this project uses Groq/GroqCloud.)
 
 Nothing in this module, or anywhere in services/agent/, imports Razorpay
 credentials or the Razorpay client -- see docs/architecture.md's AI section
@@ -22,8 +26,7 @@ import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
-from google import genai
-from google.genai import types as genai_types
+from groq import Groq
 
 from apps.api.config import get_settings
 
@@ -37,9 +40,13 @@ class ToolCall:
     # when this call is replayed in later conversation turns -- the
     # orchestrator never inspects this, only carries it forward (see
     # orchestrator.py's one line that builds the stored tool_use dict).
-    # Gemini uses this for a "thought_signature" tying a function call to
-    # the model's internal reasoning state; a provider that doesn't need
-    # anything like this (Anthropic didn't) simply leaves it None.
+    # Gemini used this for a "thought_signature" tying a function call to
+    # the model's internal reasoning state. Groq's tool_calls[i].id is a
+    # stable, self-contained identifier (the OpenAI-compatible
+    # tool_call_id convention) that needs no companion state to replay
+    # correctly (see _translate_messages below) -- a provider that
+    # doesn't need anything like this simply leaves it None, same as
+    # Anthropic originally did and Grok also did not need.
     provider_metadata: dict | None = None
 
 
@@ -79,152 +86,159 @@ class LLMProvider(ABC):
         raise NotImplementedError
 
 
-def _translate_schema(schema: object) -> object:
-    """Convert this project's tool-argument schemas (see
-    services/agent/tools.py's TOOLS) into the JSON Schema style Gemini's
-    `parameters_json_schema` is documented to expect.
+def _translate_schema(schema: dict) -> dict:
+    """Purely provider-side schema translation for Groq (services/agent/
+    tools.py's TOOLS list itself is never modified -- this returns a new
+    dict, never mutates the original).
 
-    Two concrete differences handled here:
-      1. Optional fields are written here as `"type": ["string", "null"]`
-         (a plain JSON Schema type-array). Gemini's own documented
-         examples express the same thing as
-         `"anyOf": [{"type": "string"}, {"type": "null"}]` -- so that's
-         what gets sent on the wire.
-      2. `strict` and `additionalProperties` are dropped. Gemini's schema
-         is a documented *subset* of OpenAPI and doesn't need either key --
-         and critically, dropping them from the wire schema does not weaken
-         this app's actual safety guarantees: services/agent/tools.py's
-         Pydantic models re-validate every tool call's arguments
-         independently of whatever the provider does or doesn't enforce
-         (see that module's docstring -- this was already true before
-         Gemini existed, for the exact same reason).
+    Almost a pass-through: confirmed by reading the installed SDK's own
+    generated types (groq.types.shared_params.function_definition.
+    FunctionDefinition), `parameters` is documented as "JSON Schema...
+    refer to json-schema.org" -- full, standard JSON Schema, unlike
+    Gemini's narrower subset. No anyOf rewrite is needed (standard JSON
+    Schema natively supports `"type": ["string", "null"]`, used
+    throughout tools.py for optional fields).
 
-    tools.py's TOOLS list itself is never modified -- this function is the
-    entire translation, called only from this module.
-    """
-    if not isinstance(schema, dict):
-        return schema
-
-    translated: dict = {}
-    for key, value in schema.items():
-        if key in ("strict", "additionalProperties"):
-            continue
-        if key == "properties" and isinstance(value, dict):
-            translated["properties"] = {
-                name: _translate_schema(prop) for name, prop in value.items()
-            }
-        elif key == "type" and isinstance(value, list):
-            non_null_types = [t for t in value if t != "null"]
-            if "null" in value and len(non_null_types) == 1:
-                translated["anyOf"] = [{"type": non_null_types[0]}, {"type": "null"}]
-            elif len(value) == 1:
-                translated["type"] = value[0]
-            else:
-                translated["anyOf"] = [{"type": t} for t in value]
-        else:
-            translated[key] = value
-    return translated
+    One real exception, discovered live (not documented anywhere found
+    beforehand): Groq's schema validator rejects a zero-argument tool's
+    `{"properties": {}, "required": []}` with 400 "'required' present but
+    'properties' is missing" (observed for get_cart's exact schema).
+    `"required": []` is a semantic no-op in JSON Schema -- an empty
+    required list and an absent required key mean exactly the same thing
+    (nothing is required) -- so dropping it here changes no actual
+    constraint; it only avoids the specific shape Groq's validator
+    chokes on. Every other tool's `required` list is non-empty and passes
+    through completely untouched."""
+    if schema.get("required") == []:
+        return {key: value for key, value in schema.items() if key != "required"}
+    return schema
 
 
-def _translate_tools(tools: list[dict]) -> list[genai_types.Tool]:
-    declarations = [
-        genai_types.FunctionDeclaration(
-            name=tool["name"],
-            description=tool["description"],
-            parameters_json_schema=_translate_schema(tool["input_schema"]),
-        )
+def _translate_tools(tools: list[dict]) -> list[dict]:
+    """Convert this project's tool schemas (services/agent/tools.py's
+    TOOLS) into Groq's OpenAI-compatible tool-definition shape:
+    `{"type": "function", "function": {"name", "description",
+    "parameters", "strict"}}` (confirmed by reading the installed SDK's
+    own generated types). `strict`/`additionalProperties` both map
+    directly onto real, documented fields on `FunctionDefinition` --
+    neither needs to be dropped the way Gemini's schema forced. All of
+    these are plain dicts (TypedDict shapes in the SDK, not SDK-specific
+    constructor objects) -- Groq's Python SDK needs no tool/message-
+    builder helpers at all, unlike Gemini's `genai_types` or Grok's
+    `chat_pb2`/`xai_sdk.chat` helpers. See _translate_schema for the one
+    real, live-discovered schema adjustment this makes."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": tool["name"],
+                "description": tool["description"],
+                "parameters": _translate_schema(tool["input_schema"]),
+                "strict": bool(tool.get("strict", False)),
+            },
+        }
         for tool in tools
     ]
-    return [genai_types.Tool(function_declarations=declarations)]
 
 
-def _translate_messages(messages: list[dict]) -> list[genai_types.Content]:
-    """Convert this app's internal message history into Gemini `Content`
-    objects. Gemini's Content.role is documented (google.genai.types.Content:
-    "Must be either 'user' or 'model'") as accepting only those two values --
-    a function-response turn is still `role="user"` (the Part itself, not
-    the Content role, is what carries `from_function_response`). This
-    project's provider previously sent `role="tool"` for that turn; it went
-    unnoticed because gemini-2.5-flash's backend tolerated the undocumented
-    value, but gemini-3.6-flash enforces the documented contract strictly
-    and rejects it outright with 400 INVALID_ARGUMENT ("Role 'tool' is not
-    supported"). `role="user"` is the fix, not a new discovery about
-    gemini-3.6-flash specifically -- it's what the SDK's own type contract
-    already said "user"/"model" meant.
+def _translate_messages(messages: list[dict]) -> list[dict]:
+    """Convert this app's internal message history into Groq's
+    OpenAI-compatible message dicts.
 
-    A function result is addressed by the function *name*, not the call id
-    our internal format tracks (`tool_use_id`) -- so this function keeps a
-    running id->name map built from each assistant turn's tool_use blocks
-    as it walks the history in order, exactly mirroring how the ids were
-    assigned when the tool call was first made.
+    Simpler than either prior provider's translation, confirmed by
+    reading the installed SDK's own generated param types
+    (groq.types.chat.chat_completion_{assistant,tool}_message_param):
+
+    1. A tool result is addressed by `tool_call_id` (a real field on
+       `ChatCompletionToolMessageParam`), exactly like this app's own
+       `tool_use_id` -- no id->name lookup table is needed (contrast
+       with Gemini's `_translate_messages`, which needed one because
+       Gemini's `function_response` addresses by name).
+    2. Groq has a genuine, distinct `"tool"` role
+       (`ChatCompletionToolMessageParam.role: Literal["tool"]`) -- unlike
+       Gemini, where `role="tool"` was never actually a documented/valid
+       value (see this project's Gemini-era commit fixing exactly that
+       bug) and the real role turned out to be "user" in disguise. Here
+       "tool" genuinely is the correct, documented role string.
+    3. An assistant turn with tool_calls is a single ordinary dict --
+       `ChatCompletionAssistantMessageParam` has a real `tool_calls`
+       field alongside `content`, both settable together in one plain
+       dict. Contrast with Grok's SDK, where the convenience `assistant()`
+       helper could not represent tool_calls at all and a lower-level
+       proto type had to be built directly instead -- Groq needs no such
+       workaround, because there is no SDK-specific object to work around
+       in the first place.
     """
-    contents: list[genai_types.Content] = []
-    call_id_to_name: dict[str, str] = {}
+    groq_messages: list[dict] = []
 
     for message in messages:
         role = message["role"]
         content = message["content"]
 
         if isinstance(content, str):
-            gemini_role = "user" if role == "user" else "model"
-            contents.append(genai_types.Content(
-                role=gemini_role,
-                parts=[genai_types.Part.from_text(text=content)],
-            ))
+            groq_messages.append({"role": role, "content": content})
             continue
 
         if role == "assistant":
-            parts = []
-            for block in content:
-                if block["type"] == "text":
-                    parts.append(genai_types.Part.from_text(text=block["text"]))
-                elif block["type"] == "tool_use":
-                    call_id_to_name[block["id"]] = block["name"]
-                    part = genai_types.Part.from_function_call(
-                        name=block["name"], args=block["input"],
-                    )
-                    # Gemini requires the thought_signature on a replayed
-                    # function_call part to match the one it originally
-                    # returned, or later calls fail with 400
-                    # INVALID_ARGUMENT ("Function call is missing a
-                    # thought_signature") -- discovered against the real
-                    # API, not documented clearly beforehand. See
-                    # ToolCall.provider_metadata's docstring.
-                    signature = (block.get("provider_metadata") or {}).get(
-                        "thought_signature"
-                    )
-                    if signature is not None:
-                        part.thought_signature = signature
-                    parts.append(part)
-            contents.append(genai_types.Content(role="model", parts=parts))
+            text_blocks = [block["text"] for block in content if block["type"] == "text"]
+            tool_use_blocks = [block for block in content if block["type"] == "tool_use"]
+
+            assistant_message: dict = {"role": "assistant"}
+            if text_blocks:
+                assistant_message["content"] = text_blocks[0]
+            if tool_use_blocks:
+                assistant_message["tool_calls"] = [
+                    {
+                        "id": block["id"],
+                        "type": "function",
+                        "function": {"name": block["name"], "arguments": json.dumps(block["input"])},
+                    }
+                    for block in tool_use_blocks
+                ]
+            groq_messages.append(assistant_message)
             continue
 
         if role == "user":
-            parts = []
             for block in content:
                 if block.get("type") != "tool_result":
                     continue
-                name = call_id_to_name.get(block["tool_use_id"], "unknown_tool")
                 raw_text = block["content"][0]["text"]
-                try:
-                    payload = json.loads(raw_text)
-                except (TypeError, ValueError):
-                    payload = {"result": raw_text}
-                if not isinstance(payload, dict):
-                    payload = {"result": payload}
-                parts.append(genai_types.Part.from_function_response(
-                    name=name, response=payload,
-                ))
-            contents.append(genai_types.Content(role="user", parts=parts))
+                groq_messages.append({
+                    "role": "tool",
+                    "tool_call_id": block["tool_use_id"],
+                    "content": raw_text,
+                })
 
-    return contents
+    return groq_messages
 
 
-class GeminiLLMProvider(LLMProvider):
+def _parse_tool_arguments(arguments: str) -> dict:
+    """Groq's function.arguments is a JSON string the model generated
+    (documented directly on groq.types.chat.ChatCompletionMessageToolCall.Function:
+    "Note that the model does not always generate valid JSON, and may
+    hallucinate parameters not defined by your function schema. Validate
+    the arguments in your code before calling your function.") -- this
+    must degrade to an empty dict rather than raising
+    json.JSONDecodeError up through the orchestrator and out as an
+    unhandled 500: services/agent/tools.py's own Pydantic validation
+    (execute_tool's existing try/except) already turns a
+    missing-required-field input into a clean {"error": ...} tool result
+    the model sees and can react to -- this is that same well-handled
+    path, not a new one."""
+    if not arguments:
+        return {}
+    try:
+        parsed = json.loads(arguments)
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+class GroqLLMProvider(LLMProvider):
     """The one LLM provider this project uses. Reads credentials from
     Settings, not from an argument, so nothing upstream of this class can
     accidentally pass it the wrong key -- there is exactly one place
-    GEMINI_API_KEY is read.
+    GROQ_API_KEY is read.
 
     Credential loading is lazy (first call to create_message, not
     __init__) for the same reason apps/api/db.py's DB connection is lazy:
@@ -237,19 +251,19 @@ class GeminiLLMProvider(LLMProvider):
 
     def __init__(self, model: str | None = None):
         self._model_override = model
-        self._client: genai.Client | None = None
+        self._client: Groq | None = None
 
-    def _client_and_model(self) -> tuple[genai.Client, str]:
+    def _client_and_model(self) -> tuple[Groq, str]:
         if self._client is None:
             settings = get_settings()
-            if not settings.gemini_api_key:
+            if not settings.groq_api_key:
                 raise RuntimeError(
-                    "GEMINI_API_KEY is not configured. Set it in .env "
+                    "GROQ_API_KEY is not configured. Set it in .env "
                     "(see .env.example)."
                 )
-            self._client = genai.Client(api_key=settings.gemini_api_key)
+            self._client = Groq(api_key=settings.groq_api_key)
         settings = get_settings()
-        model = self._model_override or settings.gemini_model
+        model = self._model_override or settings.groq_model
         return self._client, model
 
     def create_message(
@@ -261,48 +275,27 @@ class GeminiLLMProvider(LLMProvider):
     ) -> LLMResponse:
         client, model = self._client_and_model()
 
-        response = client.models.generate_content(
+        response = client.chat.completions.create(
             model=model,
-            contents=_translate_messages(messages),
-            config=genai_types.GenerateContentConfig(
-                system_instruction=system,
-                tools=_translate_tools(tools),
-                # Manual loop only -- see services/agent/orchestrator.py.
-                # Automatic function calling only ever triggers for raw
-                # Python-callable tools, which this app never passes, but
-                # disabling it explicitly removes any doubt.
-                automatic_function_calling=genai_types.AutomaticFunctionCallingConfig(
-                    disable=True,
-                ),
-            ),
+            messages=[{"role": "system", "content": system}, *_translate_messages(messages)],
+            tools=_translate_tools(tools) if tools else None,
+            # No "automatic function calling" concept exists in Groq's
+            # OpenAI-compatible API -- tool_calls are always returned to
+            # the caller to execute manually (see
+            # services/agent/orchestrator.py's loop), matching every
+            # OpenAI-compatible chat-completions API's default behavior;
+            # there is no toggle to disable here the way Gemini needed.
         )
+        message = response.choices[0].message
 
-        candidate = response.candidates[0] if response.candidates else None
-        parts = candidate.content.parts if candidate and candidate.content else []
-        text = "\n".join(part.text for part in parts if part.text)
-
-        # Iterate `parts` directly rather than the response.function_calls
-        # convenience property: that property returns bare FunctionCall
-        # objects, dropping the enclosing Part's thought_signature, which
-        # must be captured and replayed on later turns (see
-        # _translate_messages and ToolCall.provider_metadata).
-        tool_calls = []
-        for index, part in enumerate(parts):
-            if part.function_call is None:
-                continue
-            call = part.function_call
-            provider_metadata = (
-                {"thought_signature": part.thought_signature}
-                if part.thought_signature is not None
-                else None
+        tool_calls = [
+            ToolCall(
+                id=call.id,
+                name=call.function.name,
+                input=_parse_tool_arguments(call.function.arguments),
             )
-            tool_calls.append(ToolCall(
-                id=call.id or f"{call.name}_{index}",
-                name=call.name,
-                input=dict(call.args or {}),
-                provider_metadata=provider_metadata,
-            ))
-
+            for call in (message.tool_calls or [])
+        ]
         stop_reason = "tool_use" if tool_calls else "end_turn"
 
-        return LLMResponse(text=text, tool_calls=tool_calls, stop_reason=stop_reason)
+        return LLMResponse(text=message.content or "", tool_calls=tool_calls, stop_reason=stop_reason)

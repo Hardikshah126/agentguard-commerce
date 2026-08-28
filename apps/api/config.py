@@ -29,9 +29,12 @@ class Settings(BaseSettings):
     # Read only by services/agent/llm.py. A separate credential from the
     # Razorpay keys above -- the LLM has no financial authority and no path
     # to Razorpay, so there is no reason these two credential sets ever need
-    # to be visible to the same module.
-    gemini_api_key: str | None = None
-    gemini_model: str = "gemini-3.6-flash"
+    # to be visible to the same module. Groq (GroqCloud, groq.com), not
+    # xAI's Grok -- a different provider entirely; see
+    # services/agent/llm.py's module docstring for the provider history
+    # (Anthropic -> Gemini -> Groq).
+    groq_api_key: str | None = None
+    groq_model: str = "openai/gpt-oss-120b"
 
 
 @lru_cache
