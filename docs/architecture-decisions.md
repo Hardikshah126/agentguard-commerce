@@ -236,6 +236,62 @@ flip any order to `PAID`. It's a small addition with a large blast radius if ski
 
 ---
 
+### AD-12: Reconciliation gets a dedicated, session-authenticated endpoint, not a hook inside the synchronous verify flow
+
+**Decision:** `reconcile_order()` (`services/payments/service.py`, Day 8) was fully implemented and tested but had no production caller until Day 10. The fix is a new, minimal `POST /orders/{order_id}/reconcile`, session-authenticated the same way every other customer-facing endpoint is (bearer token → ownership check against the order's cart), calling `reconcile_order()` unmodified. No scheduler, no background worker, no new architecture layer.
+
+**Rejected alternative:** folding the reconciliation call into `verify_and_mark_paid`'s invalid-checkout-signature branch (the approach this document's own Day 10 instructions named as preferred, pending inspection). Investigated and rejected: `verify_checkout_signature` is a purely local HMAC comparison (`razorpay_client.py`'s own docstring: "involves no network call to Razorpay at all") — it cannot itself time out or return an ambiguous *Razorpay* response, so it doesn't match payment-flow.md §5's actual trigger condition ("timeout/ambiguous response from... the checkout verification step"). More importantly, this codebase already has a deliberate, tested security invariant that an invalid/forged checkout signature causes **zero state change** (`tests/api/test_payments.py::test_verify_with_invalid_signature_makes_no_state_change` — order stays `PENDING_PAYMENT`, cart stays `LOCKED`, stock untouched). Routing a failed signature check into a live Razorpay lookup would silently weaken that invariant — an attacker-supplied garbage signature would now trigger a real network call and potentially a real state transition. Preserving a pre-existing, tested security property took priority over the suggested integration point once the two were shown to conflict.
+
+**Why this doesn't need a scheduler:** the one other place a genuinely ambiguous Razorpay response could occur — `create_order()` timing out during `POST /payments/create` — already has its own correct handling (`RazorpayOrderCreationError`; no `orders` row is ever created for that attempt, so there is nothing to reconcile against). The only order state a real customer session can be looking at without a definitive answer is "I have an order id, and I don't know if it's paid" — exactly what the new endpoint answers, on demand, without needing to run for orders nobody is asking about.
+
+---
+
+### AD-13: `agent_actions` table (data-model.md) is not built
+
+**Decision:** Deferred, not built. `data-model.md` fully specifies this table (per-tool-call log: `agent_id`, `session_id`, `tool`, `arguments`, `result`) but no migration creates it and nothing writes to it.
+
+**Why:** No Day 1-9 deliverable actually required a per-tool-call audit trail — every money-relevant event is already captured in `guard_decisions` (the AgentGuard decision itself, with `checks`/`reasons`/both amounts) and `audit_logs` (the payment lifecycle). Building `agent_actions` properly also means building `security.md` §4's redaction rule for real (arbitrary LLM-influenced argument dicts, unlike the payments module's own hand-built, fixed-shape audit inputs) — genuine, non-trivial, additive work, not a hardening fix. Reintroduce if a future scope genuinely needs a tool-call-level trace.
+
+---
+
+### AD-14: `policies` table (data-model.md) is not built
+
+**Decision:** Deferred, not built. Matches `data-model.md`'s own stated intent for this table: the one policy value AgentGuard actually reads (`max_autonomous_amount`) is deliberately sourced from `merchants.max_autonomous_amount_paise` directly, not this table, because it's on evaluate()'s hot path. `data-model.md` itself already predicts the table may go unused: "kept... because the PRD names it and it costs nothing to have, but it is not on AgentGuard's critical path for MVP." Its absence changes nothing functionally.
+
+---
+
+### AD-15: Standalone AgentGuard view, Audit view, and `GET /guard/decisions/{id}` are not built
+
+**Decision:** Deferred. `architecture.md` §1 names three frontend views (Customer Shopping, AgentGuard, Audit) and §5 lists a read-only `GET /guard/decisions/{id}`; only the shopping view exists, with the AgentGuard ✓/✗ decision rendered inline (`apps/web/src/components/PaymentPanel.tsx`) rather than as its own page, and no Audit view or decision-read endpoint exists.
+
+**Why this is not a Day 10 gap:** `implementation-plan.md` itself schedules "AgentGuard decision screen polish" and "Audit trail view polish" for **Day 12** (UI + documentation polish), not Day 1-10. The underlying data both views would render (`guard_decisions`, `audit_logs`) is fully captured today — this is a rendering/routing gap, not a missing-data gap — and the live decision is already fully visible during the actual Day 9 failure-demo/recovery flow, which is what the demo requires. Build if Day 12 is reached; not a hardening item.
+
+---
+
+### AD-16: The full `audit_logs` example trace (CUSTOMER_INTENT / CATALOG_SEARCH / CART_UPDATED / AGENTGUARD_EVALUATION) is not persisted
+
+**Decision:** Deferred. `data-model.md`'s `audit_logs` section names a fuller example trace; only `PAYMENT_SUCCESS`, `PAYMENT_FAILED`, and `PAYMENT_RECONCILIATION` are ever written, from `services/payments/service.py` only. This is not an oversight — the Day 8 migration's own header comment already scopes this table's Day 8 work to "exactly the payment lifecycle... not a general-purpose event log."
+
+**Why:** AgentGuard's own ALLOW/BLOCK decision is not lost — it's fully recorded in `guard_decisions`, arguably in a more useful shape for that specific event (checks/reasons/both amounts already broken out) than a generic `audit_logs` row would be. Writing `CUSTOMER_INTENT`/`CATALOG_SEARCH`/`CART_UPDATED`/`AGENTGUARD_EVALUATION` rows would mean adding write call sites in `services/agent/orchestrator.py`'s tool loop and `apps/api/routes/payments.py`'s handler — real, scoped feature work appropriate for a future audit-trail deliverable, not a Day 10 fix to an existing broken behavior (nothing is broken; the data just isn't duplicated into a second table).
+
+---
+
+### AD-17: `orders.status` never explicitly transitions through `PROCESSING`
+
+**Decision:** Left as-is. `data-model.md`/`payment-flow.md`'s legal-transitions diagram lists `PENDING_PAYMENT → PROCESSING → PAID/FAILED/UNKNOWN`; the implementation goes straight from `PENDING_PAYMENT` to a terminal/`UNKNOWN` status. The `orders.status` `CHECK` constraint still permits `PROCESSING` as a value.
+
+**Why:** No code anywhere branches on `PROCESSING` being set, so this is a cosmetic gap in the literal state-diagram realization, not a functional one. Writing it explicitly would require picking a single, correctly-owned moment to set it (frontend opening the Razorpay checkout modal? first webhook delivery? the synchronous verify call itself?) that has no obvious, uniquely-correct owner in the current request/response-shaped architecture — inventing one is exactly the kind of new-architecture decision Day 10's hardening-only scope should not make unilaterally.
+
+---
+
+### AD-18: Webhook signature failures are not written to `audit_logs` (reaffirmed, unchanged)
+
+**Decision:** Preserved as-is, per explicit Day 10 instruction. `audit_logs.session_id` is `NOT NULL` (`data-model.md`), and a pre-signature-verification webhook request has no associated session — so `apps/api/routes/webhooks.py` logs a signature failure via the server logger only (`logger.warning`, already documented in that file's own "KNOWN DEVIATION" docstring), never fabricates a session id, and never attempts the `audit_logs` insert.
+
+**Why this is safe to leave alone:** the endpoint still returns 400 on a bad signature and never reaches order-state-transition logic (AD-11 fully holds) — this is an observability gap in the Audit trail (a rejected webhook is visible in server logs, not in the Audit view), not a security or correctness gap. Fixing it for real means an explicit schema decision (making `audit_logs.session_id` nullable, or introducing a sentinel/system session) that `data-model.md` does not currently sanction — exactly the kind of ambiguous, spec-affecting change Day 10's instructions say to report rather than silently make.
+
+---
+
 ## Summary table
 
 | # | Area | Decision |
@@ -251,3 +307,10 @@ flip any order to `PAID`. It's a small addition with a large blast radius if ski
 | AD-09 | Auth model | Session token for customers; agent has no network identity |
 | AD-10 | Inventory | Revalidate at evaluation; atomic conditional decrement on success |
 | AD-11 | Webhooks | Mandatory signature verification |
+| AD-12 | Reconciliation trigger (Day 10) | Dedicated `POST /orders/{order_id}/reconcile`, not folded into sync verify |
+| AD-13 | `agent_actions` table (Day 10) | Deferred — not built, no Day 1-9 deliverable needed it |
+| AD-14 | `policies` table (Day 10) | Deferred — not built, matches data-model.md's own stated intent |
+| AD-15 | AgentGuard/Audit standalone views (Day 10) | Deferred to Day 12 per implementation-plan.md; decision itself already visible inline |
+| AD-16 | Full `audit_logs` event trace (Day 10) | Deferred — payment lifecycle only; AgentGuard decision fully captured in `guard_decisions` |
+| AD-17 | `orders.status` `PROCESSING` (Day 10) | Left unwritten — cosmetic gap, no code depends on it |
+| AD-18 | Webhook signature failures + `audit_logs` (Day 10) | Reaffirmed as-is — server-log only, per `data-model.md`'s NOT NULL `session_id` |

@@ -752,3 +752,160 @@ def test_recovery_reaches_paid_through_the_existing_payment_flow(
         assert cur.fetchone()[0] == "PAID"
         cur.execute("SELECT status FROM carts WHERE id = %s", (cart_id,))
         assert cur.fetchone()[0] == "CONVERTED"
+
+
+# --- POST /orders/{order_id}/reconcile (Day 10) --------------------------
+#
+# Proves the production trigger for services/payments/service.py's
+# reconcile_order() -- previously fully implemented and tested
+# (tests/payments/test_reconciliation.py) but unreachable from any route.
+# Razorpay itself is mocked via monkeypatching
+# services.payments.razorpay_client.fetch_order_payments, same pattern as
+# tests/payments/test_reconciliation.py (never the real network).
+
+def test_reconcile_endpoint_reaches_reconcile_order_and_marks_paid(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection, monkeypatch,
+):
+    order_id, cart_id = _allowed_order(client, auth_headers, nike_air_run_id, fake_razorpay)
+    stock_before = _stock(db_connection, nike_air_run_id)
+    monkeypatch.setattr(
+        razorpay_client, "fetch_order_payments",
+        lambda razorpay_order_id: [{"id": "pay_reconcile_fake", "status": "captured"}],
+    )
+
+    response = client.post(f"/orders/{order_id}/reconcile", headers=auth_headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert body == {
+        "order_id": order_id, "status": "PAID", "changed": True,
+        "reconciliation": "razorpay_confirmed_paid",
+    }
+    assert _order_status(db_connection, order_id) == "PAID"
+    assert _stock(db_connection, nike_air_run_id) == stock_before - 2, (
+        "a reconciled PAID outcome must go through the real mark_order_paid stock decrement, "
+        "same as the webhook/sync-verify paths"
+    )
+
+
+def test_reconcile_endpoint_marks_failed(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection, monkeypatch,
+):
+    order_id, cart_id = _allowed_order(client, auth_headers, nike_air_run_id, fake_razorpay)
+    monkeypatch.setattr(
+        razorpay_client, "fetch_order_payments",
+        lambda razorpay_order_id: [{"id": "pay_reconcile_fake", "status": "failed"}],
+    )
+
+    response = client.post(f"/orders/{order_id}/reconcile", headers=auth_headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "FAILED"
+    assert body["reconciliation"] == "razorpay_confirmed_failed"
+    assert _order_status(db_connection, order_id) == "FAILED"
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT status FROM carts WHERE id = %s", (cart_id,))
+        assert cur.fetchone()[0] == "ACTIVE", "a reconciled FAILED outcome releases the cart"
+
+
+def test_reconcile_endpoint_stays_unknown_when_razorpay_has_no_definitive_answer_yet(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection, monkeypatch,
+):
+    order_id, cart_id = _allowed_order(client, auth_headers, nike_air_run_id, fake_razorpay)
+    monkeypatch.setattr(razorpay_client, "fetch_order_payments", lambda razorpay_order_id: [])
+
+    response = client.post(f"/orders/{order_id}/reconcile", headers=auth_headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "UNKNOWN"
+    assert body["reconciliation"] == "no_definitive_payment_yet"
+    assert _order_status(db_connection, order_id) == "UNKNOWN"
+
+
+def test_reconcile_endpoint_is_idempotent_and_never_calls_razorpay_once_paid(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection, monkeypatch,
+):
+    order_id, cart_id = _allowed_order(client, auth_headers, nike_air_run_id, fake_razorpay)
+    monkeypatch.setattr(razorpay_client, "verify_checkout_signature", lambda **kwargs: True)
+    client.post(
+        f"/payments/{order_id}/verify", headers=auth_headers,
+        json={"razorpay_payment_id": f"pay_{uuid.uuid4().hex[:12]}", "razorpay_signature": "sig"},
+    )
+    assert _order_status(db_connection, order_id) == "PAID"
+    stock_after_paid = _stock(db_connection, nike_air_run_id)
+
+    def _fail_if_called(razorpay_order_id):
+        raise AssertionError("reconcile must not call Razorpay for an already-terminal order")
+
+    monkeypatch.setattr(razorpay_client, "fetch_order_payments", _fail_if_called)
+
+    response = client.post(f"/orders/{order_id}/reconcile", headers=auth_headers)
+    assert response.status_code == 200
+    assert response.json() == {
+        "order_id": order_id, "status": "PAID", "changed": False,
+        "reconciliation": "already_terminal",
+    }
+    assert _stock(db_connection, nike_air_run_id) == stock_after_paid
+
+
+def test_reconcile_endpoint_rejects_wrong_customers_order_with_403(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection,
+):
+    order_id, cart_id = _allowed_order(client, auth_headers, nike_air_run_id, fake_razorpay)
+
+    other_raw_token, other_context = create_session(db_connection)
+    try:
+        other_headers = {"Authorization": f"Bearer {other_raw_token}"}
+        response = client.post(f"/orders/{order_id}/reconcile", headers=other_headers)
+        assert response.status_code == 403
+        assert _order_status(db_connection, order_id) == "PENDING_PAYMENT"
+    finally:
+        with db_connection.cursor() as cur:
+            cur.execute("DELETE FROM sessions WHERE id = %s", (other_context.id,))
+            cur.execute("DELETE FROM customers WHERE id = %s", (other_context.customer_id,))
+        db_connection.commit()
+
+
+def test_reconcile_endpoint_rejects_missing_token_with_401(client):
+    response = client.post("/orders/some-order-id/reconcile")
+    assert response.status_code == 401
+
+
+def test_reconcile_endpoint_nonexistent_order_returns_404(client, auth_headers):
+    response = client.post(
+        "/orders/00000000-0000-0000-0000-000000000000/reconcile", headers=auth_headers,
+    )
+    assert response.status_code == 404
+
+
+def test_reconcile_endpoint_gives_a_real_answer_after_an_ambiguous_invalid_signature(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection, monkeypatch,
+):
+    """The intended usage this endpoint exists for: a synchronous /verify
+    call that cannot establish a definitive result (here: an invalid
+    checkout signature -- see services/payments/service.py's
+    reconcile_order_for_session docstring for why that specific case is
+    NOT folded directly into verify_and_mark_paid) still makes zero state
+    change, exactly as test_verify_with_invalid_signature_makes_no_state_change
+    already asserts -- but the customer's client can now follow up with
+    this endpoint to get Razorpay's own authoritative answer, without a
+    scheduler or background job."""
+    order_id, cart_id = _allowed_order(client, auth_headers, nike_air_run_id, fake_razorpay)
+    monkeypatch.setattr(razorpay_client, "verify_checkout_signature", lambda **kwargs: False)
+
+    verify_response = client.post(
+        f"/payments/{order_id}/verify", headers=auth_headers,
+        json={"razorpay_payment_id": "pay_fake", "razorpay_signature": "forged_signature"},
+    )
+    assert verify_response.status_code == 422
+    assert _order_status(db_connection, order_id) == "PENDING_PAYMENT", (
+        "the invalid-signature invariant must be completely unaffected by this endpoint existing"
+    )
+
+    monkeypatch.setattr(
+        razorpay_client, "fetch_order_payments",
+        lambda razorpay_order_id: [{"id": "pay_reconcile_fake", "status": "captured"}],
+    )
+    reconcile_response = client.post(f"/orders/{order_id}/reconcile", headers=auth_headers)
+    assert reconcile_response.status_code == 200
+    assert reconcile_response.json()["status"] == "PAID"
+    assert _order_status(db_connection, order_id) == "PAID"

@@ -201,6 +201,44 @@ Redaction rule (security.md §4) audit — grep the codebase for the Razorpay se
 The original PRD plan had no buffer day; this plan takes it from the days that were
 freed up by moving the failure demo earlier and starting Razorpay integration sooner.
 
+### Day 10 — actual (hardening only, filled in after a full Day 1-9 audit)
+
+A complete Day 1-9 audit (git/DB/secrets, day-by-day, payment security, concurrency,
+LLM/tools/frontend/tests) found no Critical or High findings — verdict READY FOR DAY 10.
+Day 10 work was scoped to exactly what that audit surfaced:
+
+1. **Reconciliation trigger** — `reconcile_order()` (Day 8) had zero production callers.
+   Added `POST /orders/{order_id}/reconcile` (session-authenticated, on-demand, no
+   scheduler) — see `architecture-decisions.md` AD-12.
+2. **Documentation reconciliation** — nine doc/implementation mismatches the audit found
+   were resolved by recording each as a deliberate, reasoned deferral rather than by
+   building unneeded scope: AD-13 (`agent_actions`), AD-14 (`policies`), AD-15 (standalone
+   AgentGuard/Audit views, `GET /guard/decisions/{id}` — both already scheduled for Day
+   12, not skipped), AD-16 (full `audit_logs` trace), AD-17 (`orders.status PROCESSING`),
+   AD-18 (webhook signature failures + `audit_logs.session_id`, reaffirmed unchanged).
+3. **Test cleanup** — renamed a stale Gemini-era test
+   (`test_chat_endpoint_returns_503_when_groq_key_not_configured`), no behavior change.
+4. **Concurrency hardening (optional) — not applied.** Investigated adding a `UNIQUE`
+   constraint on `orders.guard_decision_id` to close the already-safe, already-tested
+   residual ALLOW-commit-to-order-insert race window. Not added: `data-model.md` does not
+   specify this constraint, the existing application-level guard
+   (`create_payment`'s `decision.confirmation_id is None` check) already makes a
+   duplicate insert structurally unreachable — confirmed by an empty
+   `orders.guard_decision_id` duplicate-count query against the live DB and by
+   `tests/payments/test_concurrency.py` passing — and adding an undocumented schema
+   constraint is exactly the kind of change these instructions say to report rather than
+   silently make. Left as a reported, optional future item.
+5. **Catalog seed (low priority) — not applied.** Only 5 of the images referenced by
+   `database/seed/seed_day1.py` actually exist under `apps/web/public/products/`; adding
+   more seeded products without matching real image assets would degrade the demo (broken
+   images) rather than improve it, for a "10-20 items" target this doc itself marks as
+   secondary to the "5+ polished" bar, which is already met. Deferred.
+
+Every change is covered by tests; the pre-existing 354-passed/0-failed non-network
+baseline was re-confirmed clean after all changes, plus new tests for the reconcile
+endpoint specifically. See the Day 10 audit report and this Day 10 report for full
+detail, file lists, and the commit hash.
+
 ---
 
 ## Day 11 — Metrics

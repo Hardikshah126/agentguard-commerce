@@ -54,3 +54,16 @@ class PaymentVerifyOut(BaseModel):
     order_id: str
     status: str
     changed: bool
+
+
+class ReconcileOut(BaseModel):
+    """POST /orders/{order_id}/reconcile (Day 10) -- same shape as
+    PaymentVerifyOut plus `reconciliation`, the specific outcome tag
+    reconcile_order() itself already returns (payment-flow.md section 5:
+    razorpay_confirmed_paid / razorpay_confirmed_failed /
+    no_definitive_payment_yet / razorpay_unreachable / already_terminal)."""
+
+    order_id: str
+    status: str
+    changed: bool
+    reconciliation: str

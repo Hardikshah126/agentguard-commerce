@@ -251,6 +251,12 @@ attempt per §3's collision handling).
 
 ## 5. UNKNOWN-state reconciliation
 
+> **Day 10 status:** `reconcile_order()` (below) was fully built and tested on Day 8 but
+> had no production caller until Day 10, which added `POST /orders/{order_id}/reconcile`
+> — a minimal, session-authenticated, on-demand trigger, not a scheduler/background job.
+> See `architecture-decisions.md` AD-12 for why a dedicated endpoint was chosen over
+> folding this into the synchronous verify flow.
+
 An order enters `UNKNOWN` when the synchronous Razorpay call/response times out or
 returns an ambiguous result (network error after the request may have reached Razorpay,
 etc.) — the system must not assume timeout means failure (PRD §20), and must not blindly

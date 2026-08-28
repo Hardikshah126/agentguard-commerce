@@ -27,6 +27,7 @@ from apps.api.schemas.payments import (
     PaymentAllowOut,
     PaymentBlockOut,
     PaymentVerifyOut,
+    ReconcileOut,
     VerifyPaymentRequest,
 )
 from services.cart import service as cart_service
@@ -153,3 +154,39 @@ def verify_payment(
         razorpay_signature=request.razorpay_signature,
     )
     return PaymentVerifyOut(order_id=order_id, status=result["status"], changed=result["changed"])
+
+
+@router.post("/orders/{order_id}/reconcile")
+def reconcile_order(
+    order_id: str,
+    session: SessionContext = Depends(require_session),
+    conn: Connection = Depends(_get_db),
+) -> ReconcileOut:
+    """UNKNOWN-state reconciliation's production trigger (payment-flow.md
+    section 5; Day 10). Same bearer-token-then-ownership-check auth model
+    as every other session-scoped endpoint in this file -- no new
+    authentication mechanism (Day 10 invariant #14). Calls
+    services/payments/service.py's reconcile_order() unmodified, via the
+    thin reconcile_order_for_session() wrapper that adds only the
+    ownership check; see that wrapper's docstring for why this is a
+    dedicated endpoint rather than folded into verify_payment above.
+
+    Deliberately session-scoped, not a generic/merchant-only admin route
+    -- this MVP has no merchant-auth model separate from customer
+    sessions (security.md), and the order's own owning session is the
+    only caller with a legitimate reason to ask "is my payment actually
+    done." Safe to call repeatedly (reconcile_order's own idempotency);
+    a customer's client could call this once after an UNKNOWN result from
+    /verify without needing a scheduler or background job."""
+    result = _handle_payment_errors(
+        payments_service.reconcile_order_for_session,
+        conn,
+        order_id=order_id,
+        session_id=session.id,
+    )
+    return ReconcileOut(
+        order_id=order_id,
+        status=result["status"],
+        changed=result["changed"],
+        reconciliation=result["reconciliation"],
+    )

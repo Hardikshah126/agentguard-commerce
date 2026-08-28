@@ -262,9 +262,18 @@ PENDING_PAYMENT → CANCELLED                    (order created but Razorpay cal
 `PAID` and `FAILED` are terminal. A webhook or reconciliation result arriving for an
 order already in a terminal state is a no-op (idempotent handling — AD-11 / `security.md`).
 
+> **Day 10 status:** the implementation never explicitly writes `PROCESSING` — orders go
+> straight from `PENDING_PAYMENT` to a terminal/`UNKNOWN` status. See
+> `architecture-decisions.md` AD-17. The `CHECK` constraint still permits the value.
+
 ---
 
 ## `agent_actions`
+
+> **Day 10 status: not built for this buildathon.** See `architecture-decisions.md`
+> AD-13 — no Day 1-9 deliverable required a per-tool-call trace; `guard_decisions` and
+> `audit_logs` already capture every money-relevant event. This spec is left below
+> unchanged as the design to build against if this table is picked up later.
 
 ```sql
 id         uuid PRIMARY KEY DEFAULT gen_random_uuid()
@@ -282,6 +291,10 @@ through a redaction step before insert — see `security.md` §4 for the redacti
 ---
 
 ## `policies`
+
+> **Day 10 status: not built for this buildathon.** See `architecture-decisions.md`
+> AD-14 — matches this section's own note below that `max_autonomous_amount` is read
+> from `merchants` directly, not this table; its absence changes nothing functionally.
 
 ```sql
 id          uuid PRIMARY KEY DEFAULT gen_random_uuid()
@@ -363,6 +376,14 @@ timestamp  timestamptz NOT NULL DEFAULT now()
 Append-only. Every row in the PRD §23 example trace (`CUSTOMER_INTENT`,
 `CATALOG_SEARCH`, `CART_UPDATED`, `AGENTGUARD_EVALUATION`, `PAYMENT_SUCCESS`, ...) is one
 row here. This is the source for the Audit View.
+
+> **Day 10 status:** only the payment lifecycle (`PAYMENT_SUCCESS`, `PAYMENT_FAILED`,
+> `PAYMENT_RECONCILIATION`) is actually written, from `services/payments/service.py`
+> only — see `architecture-decisions.md` AD-16. `CUSTOMER_INTENT`/`CATALOG_SEARCH`/
+> `CART_UPDATED`/`AGENTGUARD_EVALUATION` rows are not written; the AgentGuard decision
+> itself is fully captured in `guard_decisions` instead. Also see AD-18: webhook
+> signature failures are never written here at all (server log only), since this
+> table's `session_id` is `NOT NULL` and a pre-verification webhook request has none.
 
 ---
 

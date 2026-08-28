@@ -121,7 +121,10 @@ from the PRD's `services/agentguard/` microservice layout — see AD-01 in
 ### Frontend (Next.js)
 
 - Three views per PRD §32: Customer Shopping, AgentGuard (read-only decision display),
-  Audit. No view, and no frontend code path, holds Razorpay secret credentials or
+  Audit. **Day 10 status:** only Customer Shopping is a standalone view; the AgentGuard
+  decision is rendered inline within it (`PaymentPanel.tsx`) and no separate Audit view
+  exists — deferred to Day 12 per `implementation-plan.md`, see
+  `architecture-decisions.md` AD-15. No view, and no frontend code path, holds Razorpay secret credentials or
   constructs a payment amount that gets sent as authoritative — the frontend can display
   `requested_amount` for the failure demo, but the backend never derives the real charge
   from anything the frontend sends.
@@ -216,8 +219,9 @@ externally callable and what isn't:
 | `POST /checkout/{cart_id}/confirm` | session token, ownership-checked | no — writes a confirmation, not a charge |
 | `POST /payments/create` | session token, ownership-checked | **yes — the only one.** Internally gated by AgentGuard. |
 | `GET /payments/{id}` | session token | no (read) |
-| `GET /guard/decisions/{id}` | session token | no (read-only, display only — see AD-02) |
+| `GET /guard/decisions/{id}` | session token | no (read-only, display only — see AD-02). **Day 10: not built** — see AD-15; the decision is shown inline by `POST /payments/create`'s own response instead. |
 | `POST /webhooks/razorpay` | Razorpay signature (not session) | updates order state from a Razorpay-originated event only |
+| `POST /orders/{order_id}/reconcile` | session token, ownership-checked | no (re-derives PAID/FAILED/UNKNOWN from Razorpay's own records; never creates a second Razorpay order — see AD-12, Day 10) |
 
 There is deliberately **no** `POST /guard/evaluate` endpoint. AgentGuard is invoked as a
 function call inside `POST /payments/create`'s handler, not as a separately reachable

@@ -103,11 +103,11 @@ def test_chat_endpoint_rejects_empty_message(fake_llm_client):
     assert response.status_code == 422
 
 
-def test_chat_endpoint_returns_503_when_gemini_key_not_configured(monkeypatch):
-    """Exercises the real get_llm_provider -> GeminiLLMProvider() ->
+def test_chat_endpoint_returns_503_when_groq_key_not_configured(monkeypatch):
+    """Exercises the real get_llm_provider -> GroqLLMProvider() ->
     create_message() path (no FakeLLMProvider override), with the
     underlying Settings forced to have no key -- this environment's real
-    .env may itself have a real GEMINI_API_KEY, and pydantic-settings reads
+    .env may itself have a real GROQ_API_KEY, and pydantic-settings reads
     the .env file directly, so monkeypatch.delenv alone would not reliably
     hide it (see tests/agent/test_llm.py for the same gotcha at the
     provider-unit level)."""

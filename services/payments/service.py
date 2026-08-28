@@ -754,3 +754,47 @@ def reconcile_order(conn: psycopg.Connection, order_id: str) -> dict:
     conn.commit()
 
     return {**result, "reconciliation": reconciliation}
+
+
+def reconcile_order_for_session(conn: psycopg.Connection, *, order_id: str, session_id: str) -> dict:
+    """Day 10: reconcile_order()'s production trigger -- POST
+    /orders/{order_id}/reconcile (payment-flow.md section 5). Everything
+    below this docstring is auth/ownership plumbing; reconcile_order()
+    itself is called unmodified, exactly as tests/payments/
+    test_reconciliation.py already exercises it directly.
+
+    Why a dedicated endpoint rather than folding this into
+    verify_and_mark_paid's invalid-signature branch (the other option
+    considered): an invalid checkout signature is NOT the "genuinely
+    ambiguous Razorpay response" payment-flow.md section 5 describes --
+    it is a deterministic, purely local HMAC check (razorpay_client.py's
+    own docstring: "involves no network call to Razorpay at all"), and
+    this codebase already has a deliberate, tested security invariant
+    that an invalid/forged signature causes NO state change whatsoever
+    (tests/api/test_payments.py::test_verify_with_invalid_signature_makes_no_state_change
+    -- order stays PENDING_PAYMENT, cart stays LOCKED, stock untouched).
+    Routing a failed signature check into a live Razorpay lookup would
+    silently change that invariant (an attacker-supplied garbage
+    signature would now trigger a state-changing side effect) -- exactly
+    the kind of silent reinterpretation Day 10's own instructions say to
+    avoid. This module's actual ambiguous case -- Razorpay's
+    create_order() call itself timing out -- already has its own handling
+    (RazorpayOrderCreationError, no order row is ever created for that
+    attempt) and there is nothing to reconcile in that case: no order_id
+    exists yet. A dedicated, explicitly-authenticated endpoint is
+    therefore the smallest change that gives reconcile_order() a real
+    caller without touching either of those two already-correct, already-
+    tested behaviors.
+
+    Same ownership pattern as verify_and_mark_paid immediately above:
+    resolve the order, then re-verify that the calling session's cart
+    actually owns it via cart_service.get_cart (raises
+    CartOwnershipError/CartNotFoundError -- caught by
+    apps/api/routes/payments.py's existing _handle_payment_errors,
+    unchanged) BEFORE ever touching Razorpay or reconcile_order's own
+    state-changing logic. No new auth model (AD-09 / Day 10 invariant
+    #14) -- this is the exact same bearer-token-then-ownership-check used
+    by every other session-scoped endpoint in this codebase."""
+    order = _get_order_or_raise(conn, order_id)
+    cart_service.get_cart(conn, order["cart_id"], session_id)  # ownership check
+    return reconcile_order(conn, order_id)
