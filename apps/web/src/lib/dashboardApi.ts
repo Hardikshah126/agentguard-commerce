@@ -1,9 +1,12 @@
 import type {
   AgentGuardSummary,
+  AgentInfo,
   DashboardSummary,
   DecisionsPage,
   Inventory,
+  OrderDetail,
   RevenuePeriod,
+  SecurityLabScenarioList,
 } from "./types";
 
 /**
@@ -62,4 +65,24 @@ export function getDecisions(params: {
 
 export function getInventory(): Promise<Inventory> {
   return getJson<Inventory>("/dashboard/inventory");
+}
+
+export function getSecurityLabScenarios(): Promise<SecurityLabScenarioList> {
+  return getJson<SecurityLabScenarioList>("/security-lab/scenarios");
+}
+
+export function getAgents(): Promise<AgentInfo[]> {
+  return getJson<AgentInfo[]>("/dashboard/agents");
+}
+
+export async function getOrderDetail(orderId: string): Promise<OrderDetail | null> {
+  const response = await fetch(`${API_BASE_URL}/dashboard/orders/${orderId}`, {
+    headers: authHeaders(),
+    cache: "no-store",
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw new Error(`Dashboard request failed: /dashboard/orders/${orderId} (${response.status})`);
+  }
+  return response.json();
 }

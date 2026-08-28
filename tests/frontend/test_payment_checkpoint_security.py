@@ -149,3 +149,32 @@ def test_checkpoint_component_receives_result_as_a_prop_not_local_state():
     shown originates from PaymentPanel's real fetch, passed down."""
     assert "result: PaymentResult | null;" in CHECKPOINT
     assert 'useState<PaymentResult' not in CHECKPOINT
+
+
+def test_block_headline_is_derived_from_real_checks_not_a_single_hardcoded_sentence():
+    """Upgrade task section 4/8's customer BLOCK copy polish: the plain-
+    English headline must be selected based on WHICH check(s) actually
+    failed (blockHeadline(checks)), never a single unconditional string
+    shown for every BLOCK regardless of cause -- a hardcoded sentence
+    would misdescribe e.g. an inventory or transaction-limit BLOCK as an
+    amount mismatch."""
+    assert "function blockHeadline(checks" in CHECKPOINT
+    assert "blockHeadline(result.checks)" in CHECKPOINT
+    # One distinct headline per real check name, not one generic string
+    # reused for all six.
+    assert "cart_integrity:" in CHECKPOINT
+    assert "inventory:" in CHECKPOINT
+    assert "transaction_limit:" in CHECKPOINT
+    assert "customer_consent:" in CHECKPOINT
+    assert "agent_permission:" in CHECKPOINT
+    assert "idempotency:" in CHECKPOINT
+
+
+def test_security_posture_renders_nothing_fabricated_when_checks_are_absent():
+    """SecurityPosture.tsx must never show a fake "0/6" or default score
+    when it has no real checks to summarize."""
+    posture_path = REPO_ROOT / "apps/web/src/components/dashboard/SecurityPosture.tsx"
+    source = posture_path.read_text(encoding="utf-8")
+    assert "if (!checks) return null;" in source
+    assert "riskScore" not in source.lower().replace(" ", "")
+    assert "%" not in source

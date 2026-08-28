@@ -70,6 +70,10 @@ class DecisionOut(BaseModel):
     # as a list rather than attaching one to each check row).
     checks: dict[str, str]
     reasons: list[str]
+    # The real orders.id this ALLOW decision produced (null for BLOCK,
+    # which never creates an order) -- see services/analytics/service.py's
+    # Decision.order_id docstring.
+    order_id: str | None
 
 
 class DecisionsPageOut(BaseModel):
@@ -87,3 +91,74 @@ class InventoryItemOut(BaseModel):
 class InventoryOut(BaseModel):
     items: list[InventoryItemOut]
     low_stock_threshold: int
+
+
+class AgentInfoOut(BaseModel):
+    agent_id: str
+    role: str
+    status: str
+    created_at: str
+    max_autonomous_amount_paise: int
+
+
+class AuditEventOut(BaseModel):
+    id: str
+    timestamp: str
+    # Which real table this row came from -- "AGENTGUARD" (guard_decisions)
+    # or "PAYMENT" (audit_logs), never blurred or relabeled.
+    source: str
+    event_type: str
+    decision: str | None
+    reason: str | None
+    session_id: str
+    customer_id: str
+    customer_label: str
+
+
+class AuditEventsPageOut(BaseModel):
+    events: list[AuditEventOut]
+    total_count: int
+
+
+class OrderLineItemOut(BaseModel):
+    product_id: str
+    name: str
+    quantity: int
+    unit_price_paise: int
+    line_total_paise: int
+
+
+class OrderAuditEventOut(BaseModel):
+    id: str
+    timestamp: str
+    actor: str
+    action: str
+    decision: str | None
+    reason: str | None
+
+
+class OrderDetailOut(BaseModel):
+    order_id: str
+    status: str
+    amount_paise: int
+    currency: str
+    # Razorpay's own opaque reference ids -- never a key, secret, or
+    # webhook signature (docs/security.md).
+    razorpay_order_id: str | None
+    razorpay_payment_id: str | None
+    created_at: str
+    updated_at: str
+    customer_id: str
+    customer_label: str
+    cart_id: str
+    items: list[OrderLineItemOut]
+    guard_decision_id: str
+    decision: str
+    checks: dict[str, str]
+    reasons: list[str]
+    requested_amount_paise: int | None
+    authoritative_amount_paise: int
+    idempotency_key: str
+    guard_decision_at: str
+    confirmed_at: str | None
+    audit_events: list[OrderAuditEventOut]

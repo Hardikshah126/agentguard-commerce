@@ -1,3 +1,4 @@
+import { SecurityPosture } from "@/components/dashboard/SecurityPosture";
 import { formatPaiseAsRupees } from "@/lib/format";
 import type { PaymentCheckName, PaymentResult } from "@/lib/types";
 import { SecurityPipeline } from "./SecurityPipeline";
@@ -49,6 +50,29 @@ const PASS_DESCRIPTION: Record<PaymentCheckName, string> = {
 };
 
 const FAIL_FALLBACK_TEXT = "Did not pass verification.";
+
+// A plain-English headline, DERIVED from which real check(s) actually
+// failed -- never a generic hardcoded sentence unconditionally shown for
+// every BLOCK. Different scenarios fail different checks (a stale/
+// expired confirmation, an out-of-stock item, an over-limit cart, an
+// amount mismatch); showing the wrong explanation would itself be a
+// small dishonesty this component otherwise goes out of its way to
+// avoid. Falls back to a generic line only when multiple checks failed
+// at once (rare) and no single explanation is more correct than another.
+const BLOCK_HEADLINE: Record<PaymentCheckName, string> = {
+  cart_integrity: "The requested payment amount does not match your confirmed cart.",
+  customer_consent: "Your purchase confirmation is no longer valid.",
+  inventory: "One or more items in your cart are no longer available.",
+  transaction_limit: "This purchase exceeds the store's automatic approval limit.",
+  agent_permission: "The shopping assistant is not currently authorized.",
+  idempotency: "This payment attempt was already processed.",
+};
+
+function blockHeadline(checks: Record<PaymentCheckName, "PASS" | "FAIL">): string {
+  const failed = CHECK_SEQUENCE.filter((name) => checks[name] === "FAIL");
+  if (failed.length === 1) return BLOCK_HEADLINE[failed[0]];
+  return "AgentGuard found a problem with this payment before it reached Razorpay.";
+}
 
 // Verifying-phase label for each step, in CHECK_SEQUENCE order -- the
 // exact suggested sequence text from this task's section 2 (adapted to
@@ -222,6 +246,8 @@ function AllowView({
         <p className="mt-1 text-xs text-green-300">AgentGuard verified the transaction.</p>
       </div>
 
+      <SecurityPosture checks={result.checks} decision="ALLOW" />
+
       {!matches && result.requested_amount_paise !== null && (
         <AmountComparison
           expectedPaise={result.amount_paise}
@@ -242,8 +268,11 @@ function BlockView({ result }: { result: Extract<PaymentResult, { decision: "BLO
   return (
     <div className="flex flex-col gap-3">
       <div className="rounded border border-red-700 bg-red-950/60 px-3 py-3 text-center">
-        <p className="text-sm font-semibold tracking-wide text-red-400">🔴 TRANSACTION BLOCKED</p>
+        <p className="text-sm font-semibold tracking-wide text-red-400">🛡 AgentGuard stopped this payment</p>
+        <p className="mt-1 text-sm text-red-200">{blockHeadline(result.checks)}</p>
       </div>
+
+      <SecurityPosture checks={result.checks} decision="BLOCK" />
 
       {result.requested_amount_paise !== null && (
         <AmountComparison
@@ -254,10 +283,21 @@ function BlockView({ result }: { result: Extract<PaymentResult, { decision: "BLO
 
       <CheckList checks={result.checks} reasons={result.reasons} />
 
-      <div className="rounded border border-red-800 bg-red-950/40 p-3 text-center text-xs">
-        <p className="font-medium text-red-300">Razorpay was not called.</p>
-        <p className="mt-1 text-red-400">Your cart has not been charged.</p>
+      <div className="rounded border border-red-800 bg-red-950/40 p-3 text-xs">
+        <p className="flex items-center gap-1.5 font-medium text-red-300">
+          <span aria-hidden>✓</span> Your payment was NOT sent to Razorpay.
+        </p>
+        <p className="mt-1 flex items-center gap-1.5 text-red-400">
+          <span aria-hidden>✓</span> Your cart was not charged.
+        </p>
       </div>
+
+      <a
+        href="#cart"
+        className="self-start rounded border border-neutral-700 px-4 py-2 text-sm text-neutral-200 hover:bg-neutral-900"
+      >
+        Review Cart
+      </a>
     </div>
   );
 }
@@ -268,7 +308,7 @@ function AmountComparison({ expectedPaise, requestedPaise }: { expectedPaise: nu
     <div className="rounded border border-neutral-800 bg-neutral-900 p-3">
       <div className="grid grid-cols-2 gap-3 text-center">
         <div>
-          <p className="text-[11px] uppercase tracking-wide text-neutral-500">Expected</p>
+          <p className="text-[11px] uppercase tracking-wide text-neutral-500">Confirmed Cart</p>
           <p className="font-mono text-lg text-white">{formatPaiseAsRupees(expectedPaise)}</p>
         </div>
         <div>

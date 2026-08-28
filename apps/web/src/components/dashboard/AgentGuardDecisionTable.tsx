@@ -1,24 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 
+import { CHECK_LABELS, CHECK_ORDER } from "@/lib/agentGuardChecks";
 import { formatPaiseAsRupees } from "@/lib/format";
-import type { AgentGuardCheckName, AgentGuardDecision, DecisionsPage } from "@/lib/types";
+import type { AgentGuardDecision, DecisionsPage } from "@/lib/types";
 
 const PAGE_SIZE = 10;
-
-const CHECK_LABELS: Record<AgentGuardCheckName, string> = {
-  agent_permission: "Agent Permission",
-  customer_consent: "Customer Consent",
-  cart_integrity: "Cart Integrity",
-  inventory: "Inventory",
-  transaction_limit: "Transaction Limit",
-  idempotency: "Idempotency",
-};
-const CHECK_ORDER: AgentGuardCheckName[] = [
-  "agent_permission", "customer_consent", "cart_integrity",
-  "inventory", "transaction_limit", "idempotency",
-];
 
 /**
  * Day 11 spec sections 8-9. Fetches GET /dashboard/decisions via the
@@ -235,6 +224,15 @@ function DecisionDetails({
           <Row label="Idempotency Key" value={<span className="font-mono text-xs">{decision.idempotency_key}</span>} />
           <Row label="Timestamp" value={new Date(decision.created_at).toLocaleString()} />
         </div>
+
+        {decision.order_id && (
+          <Link
+            href={`/dashboard/orders/${decision.order_id}`}
+            className="mb-4 block rounded border border-neutral-300 px-3 py-2 text-center text-sm font-medium text-neutral-900 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-100 dark:hover:bg-neutral-900"
+          >
+            View Order Investigation →
+          </Link>
+        )}
 
         <div className="rounded border border-neutral-200 p-3 dark:border-neutral-800">
           <p className="mb-2 font-medium text-sm">AgentGuard Checks</p>

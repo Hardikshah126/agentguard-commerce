@@ -214,6 +214,7 @@ export interface AgentGuardDecision {
   idempotency_key: string;
   checks: Record<AgentGuardCheckName, "PASS" | "FAIL">;
   reasons: string[];
+  order_id: string | null;
 }
 
 export interface DecisionsPage {
@@ -228,7 +229,145 @@ export interface InventoryItem {
   low_stock: boolean;
 }
 
+/**
+ * Upgrade task section 1/2 -- mirrors apps/api/schemas/security_lab.py.
+ * Every field is either a real create_payment()/AgentGuard.evaluate()
+ * result or a real stored timestamp (or null) -- see
+ * services/security_lab/service.py's ScenarioResult docstring for the
+ * "two-layer scenario" fields (agentguard_only_*) and why some checks
+ * fields are null (rejected before AgentGuard ever ran).
+ */
+export interface SecurityLabScenarioInfo {
+  key: string;
+  label: string;
+}
+
+export interface SecurityLabScenarioList {
+  scenarios: SecurityLabScenarioInfo[];
+}
+
+export interface SecurityLabResult {
+  scenario_key: string;
+  scenario_label: string;
+  description: string;
+
+  requested_amount_paise: number | null;
+  authoritative_amount_paise: number | null;
+
+  decision: "ALLOW" | "BLOCK" | null;
+  checks: Record<AgentGuardCheckName, "PASS" | "FAIL"> | null;
+  reasons: string[];
+  razorpay_called: boolean;
+  order_id: string | null;
+  order_status: string | null;
+
+  rejected_before_agentguard: boolean;
+  rejected_reason: string | null;
+
+  agentguard_only_decision: "ALLOW" | "BLOCK" | null;
+  agentguard_only_checks: Record<AgentGuardCheckName, "PASS" | "FAIL"> | null;
+
+  /** Real, stored timestamps only -- null means unavailable, never
+   * displayed as if it were a real time. */
+  confirmed_at: string | null;
+  guard_decision_at: string | null;
+  order_created_at: string | null;
+
+  /** A real time.perf_counter() delta around this run's own
+   * create_payment() call (Upgrade task section 7) -- per-run only,
+   * never a stored or averaged metric. */
+  latency_ms: number | null;
+}
+
 export interface Inventory {
   items: InventoryItem[];
   low_stock_threshold: number;
+}
+
+/**
+ * Upgrade task section 9 -- mirrors apps/api/schemas/dashboard.py's
+ * AgentInfoOut, itself a straight read of the agents/merchants tables.
+ * status is exactly agents.status ("active" | "disabled"), never a
+ * computed/inferred value. max_autonomous_amount_paise is the same
+ * merchants column services/agentguard/evaluate.py's transaction_limit
+ * check reads.
+ */
+export interface AgentInfo {
+  agent_id: string;
+  role: string;
+  status: "active" | "disabled";
+  created_at: string;
+  max_autonomous_amount_paise: number;
+}
+
+/**
+ * Upgrade task section 6 -- Audit Explorer. Mirrors
+ * apps/api/schemas/dashboard.py's AuditEventOut, a real UNION of
+ * guard_decisions ("AGENTGUARD" source) and audit_logs ("PAYMENT"
+ * source). `source` must always be rendered -- never blurred -- so the
+ * UI never implies one table's row came from the other.
+ */
+export interface AuditEvent {
+  id: string;
+  timestamp: string;
+  source: "AGENTGUARD" | "PAYMENT";
+  event_type: string;
+  decision: string | null;
+  reason: string | null;
+  session_id: string;
+  customer_id: string;
+  customer_label: string;
+}
+
+export interface AuditEventsPage {
+  events: AuditEvent[];
+  total_count: number;
+}
+
+export interface OrderLineItem {
+  product_id: string;
+  name: string;
+  quantity: number;
+  unit_price_paise: number;
+  line_total_paise: number;
+}
+
+export interface OrderAuditEvent {
+  id: string;
+  timestamp: string;
+  actor: string;
+  action: string;
+  decision: string | null;
+  reason: string | null;
+}
+
+/**
+ * Upgrade task section 6/10 -- Order Investigation. Mirrors
+ * apps/api/schemas/dashboard.py's OrderDetailOut. razorpay_order_id/
+ * razorpay_payment_id are Razorpay's own opaque reference ids only --
+ * never a key, secret, or webhook signature.
+ */
+export interface OrderDetail {
+  order_id: string;
+  status: string;
+  amount_paise: number;
+  currency: string;
+  razorpay_order_id: string | null;
+  razorpay_payment_id: string | null;
+  created_at: string;
+  updated_at: string;
+  customer_id: string;
+  customer_label: string;
+  cart_id: string;
+  items: OrderLineItem[];
+  guard_decision_id: string;
+  decision: "ALLOW" | "BLOCK";
+  checks: Record<AgentGuardCheckName, "PASS" | "FAIL">;
+  reasons: string[];
+  requested_amount_paise: number | null;
+  authoritative_amount_paise: number;
+  idempotency_key: string;
+  guard_decision_at: string;
+  confirmed_at: string | null;
+  audit_events: OrderAuditEvent[];
 }

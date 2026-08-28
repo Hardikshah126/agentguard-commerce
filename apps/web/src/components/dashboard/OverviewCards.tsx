@@ -10,9 +10,11 @@ import type { DashboardSummary } from "@/lib/types";
 export function OverviewCards({
   summary,
   agentGuardEvaluations,
+  averageEvaluationLatencyMs,
 }: {
   summary: DashboardSummary;
   agentGuardEvaluations: number;
+  averageEvaluationLatencyMs: number | null;
 }) {
   const cards: { label: string; value: string; accent?: "blocked" }[] = [
     { label: "Total Revenue", value: formatPaiseAsRupees(summary.total_revenue_paise) },
@@ -46,7 +48,9 @@ export function OverviewCards({
       ))}
       <div className="col-span-2 flex flex-col gap-1 rounded-lg border border-dashed border-neutral-200 p-4 text-sm text-neutral-500 dark:border-neutral-800 sm:col-span-4">
         Average order value: {formatPaiseAsRupees(summary.average_order_value_paise)} · Inventory:{" "}
-        {summary.inventory_items} products, {summary.low_stock_items} low stock
+        {summary.inventory_items} products, {summary.low_stock_items} low stock · Average AgentGuard
+        evaluation latency:{" "}
+        {averageEvaluationLatencyMs !== null ? `${averageEvaluationLatencyMs.toFixed(1)}ms` : "Not tracked"}
       </div>
     </div>
   );

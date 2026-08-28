@@ -1,11 +1,18 @@
+import Link from "next/link";
+
 import { AgentGuardDecisionTable } from "@/components/dashboard/AgentGuardDecisionTable";
+import { AgentPermissions } from "@/components/dashboard/AgentPermissions";
+import { AgentVsAgentGuardVisual } from "@/components/dashboard/AgentVsAgentGuardVisual";
+import { AuditExplorer } from "@/components/dashboard/AuditExplorer";
 import { BlockedTransactionsPanel } from "@/components/dashboard/BlockedTransactionsPanel";
 import { InventoryWidget } from "@/components/dashboard/InventoryWidget";
 import { OverviewCards } from "@/components/dashboard/OverviewCards";
 import { PaymentSecurityVisual } from "@/components/dashboard/PaymentSecurityVisual";
 import { RevenueChart } from "@/components/dashboard/RevenueChart";
+import { SecurityPosture } from "@/components/dashboard/SecurityPosture";
 import {
   getAgentGuardSummary,
+  getAgents,
   getDashboardSummary,
   getDecisions,
   getInventory,
@@ -30,24 +37,39 @@ import {
  * decisions, api/dashboard/revenue) -- see those files for why.
  */
 export default async function DashboardPage() {
-  const [summary, agentGuardSummary, inventory, recentDecisions] = await Promise.all([
+  const [summary, agentGuardSummary, inventory, recentDecisions, agents] = await Promise.all([
     getDashboardSummary(),
     getAgentGuardSummary(),
     getInventory(),
     getDecisions({ limit: 50, sort: "created_at_desc" }),
+    getAgents(),
   ]);
+
+  const latestDecision = recentDecisions.decisions[0] ?? null;
 
   return (
     <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 p-8">
-      <header>
-        <h1 className="text-2xl font-semibold">AgentGuard Command Center</h1>
-        <p className="text-sm text-neutral-500">
-          AI can request actions. AgentGuard independently evaluates them.
-          Only authorized, validated transactions reach payment. Read-only.
-        </p>
+      <header className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold">AgentGuard Command Center</h1>
+          <p className="text-sm text-neutral-500">
+            AI can request actions. AgentGuard independently evaluates them.
+            Only authorized, validated transactions reach payment. Read-only.
+          </p>
+        </div>
+        <Link
+          href="/dashboard/security-lab"
+          className="shrink-0 rounded border border-neutral-300 px-3 py-2 text-sm font-medium text-neutral-900 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-100 dark:hover:bg-neutral-900"
+        >
+          🧪 Security Lab →
+        </Link>
       </header>
 
-      <OverviewCards summary={summary} agentGuardEvaluations={agentGuardSummary.total_evaluations} />
+      <OverviewCards
+        summary={summary}
+        agentGuardEvaluations={agentGuardSummary.total_evaluations}
+        averageEvaluationLatencyMs={agentGuardSummary.average_evaluation_latency_ms}
+      />
 
       <RevenueChart />
 
@@ -56,7 +78,42 @@ export default async function DashboardPage() {
         <InventoryWidget inventory={inventory} />
       </div>
 
+      {latestDecision && (
+        <section className="flex flex-col gap-3 rounded-lg border border-neutral-200 p-4 dark:border-neutral-800">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="font-semibold">Recent Security Activity</h2>
+              <p className="text-xs text-neutral-500">
+                The most recent real AgentGuard evaluation ({latestDecision.customer_label},{" "}
+                {new Date(latestDecision.created_at).toLocaleString()}).
+              </p>
+            </div>
+            {latestDecision.order_id && (
+              <Link
+                href={`/dashboard/orders/${latestDecision.order_id}`}
+                className="shrink-0 text-xs text-neutral-500 underline"
+              >
+                View Order Investigation →
+              </Link>
+            )}
+          </div>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <AgentVsAgentGuardVisual
+              requestedAmountPaise={latestDecision.requested_amount_paise}
+              authoritativeAmountPaise={latestDecision.authoritative_amount_paise}
+              decision={latestDecision.decision}
+              razorpayCalled={latestDecision.decision === "ALLOW"}
+            />
+            <SecurityPosture checks={latestDecision.checks} decision={latestDecision.decision} />
+          </div>
+        </section>
+      )}
+
+      <AgentPermissions agents={agents} />
+
       <AgentGuardDecisionTable />
+
+      <AuditExplorer />
 
       <PaymentSecurityVisual />
     </main>

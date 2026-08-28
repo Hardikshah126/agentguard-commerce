@@ -20,7 +20,10 @@ export function CartPanel({
   removingItemId: string | null;
 }) {
   return (
-    <section className="flex flex-col gap-3 rounded-lg border border-neutral-200 p-4 dark:border-neutral-800">
+    <section
+      id="cart"
+      className="flex flex-col gap-3 rounded-lg border border-neutral-200 p-4 dark:border-neutral-800"
+    >
       <h2 className="font-semibold">Your Cart</h2>
 
       {cart.items.length === 0 ? (

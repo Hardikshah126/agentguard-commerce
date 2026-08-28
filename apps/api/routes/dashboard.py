@@ -17,8 +17,11 @@ from apps.api.auth import require_merchant
 from apps.api.db import get_connection
 from apps.api.schemas.dashboard import (
     AgentGuardSummaryOut,
+    AgentInfoOut,
+    AuditEventsPageOut,
     DecisionsPageOut,
     InventoryOut,
+    OrderDetailOut,
     RevenuePeriodOut,
     SummaryOut,
 )
@@ -85,5 +88,37 @@ def get_inventory(conn: Connection = Depends(_get_db)) -> InventoryOut:
         {
             "items": [vars(item) for item in inventory.items],
             "low_stock_threshold": inventory.low_stock_threshold,
+        }
+    )
+
+
+@router.get("/dashboard/agents")
+def get_agents(conn: Connection = Depends(_get_db)) -> list[AgentInfoOut]:
+    return [AgentInfoOut.model_validate(vars(agent)) for agent in analytics_service.get_agents(conn)]
+
+
+@router.get("/dashboard/audit-events")
+def get_audit_events(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    conn: Connection = Depends(_get_db),
+) -> AuditEventsPageOut:
+    page = analytics_service.get_audit_events(conn, limit=limit, offset=offset)
+    return AuditEventsPageOut.model_validate(
+        {"events": [vars(e) for e in page.events], "total_count": page.total_count}
+    )
+
+
+@router.get("/dashboard/orders/{order_id}")
+def get_order(order_id: str, conn: Connection = Depends(_get_db)) -> OrderDetailOut:
+    try:
+        detail = analytics_service.get_order_detail(conn, order_id)
+    except analytics_service.OrderNotFoundError:
+        raise HTTPException(status_code=404, detail="order not found")
+    return OrderDetailOut.model_validate(
+        {
+            **vars(detail),
+            "items": [vars(i) for i in detail.items],
+            "audit_events": [vars(e) for e in detail.audit_events],
         }
     )

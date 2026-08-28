@@ -10,7 +10,9 @@ import logging
 
 from fastapi import FastAPI
 
-from apps.api.routes import agent, cart, catalog, checkout, dashboard, health, payments, session, webhooks
+from apps.api.routes import (
+    agent, cart, catalog, checkout, dashboard, health, payments, security_lab, session, webhooks,
+)
 
 # Minimal logging config so INFO-level records (e.g.
 # services/cart/service.py's upsell_shown/upsell_accepted lines) actually
@@ -31,3 +33,4 @@ app.include_router(payments.router)
 app.include_router(agent.router)
 app.include_router(webhooks.router)
 app.include_router(dashboard.router)
+app.include_router(security_lab.router)

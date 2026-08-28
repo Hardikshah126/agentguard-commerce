@@ -71,6 +71,8 @@ DASHBOARD_ENDPOINTS = [
     "/dashboard/agentguard",
     "/dashboard/decisions",
     "/dashboard/inventory",
+    "/dashboard/agents",
+    "/dashboard/audit-events",
 ]
 
 
@@ -174,7 +176,7 @@ def test_decisions_endpoint_returns_paginated_shape(client, merchant_headers):
         assert set(decision.keys()) == {
             "id", "created_at", "customer_id", "customer_label", "decision",
             "authoritative_amount_paise", "requested_amount_paise", "difference_paise",
-            "cart_id", "cart_version", "idempotency_key", "checks", "reasons",
+            "cart_id", "cart_version", "idempotency_key", "checks", "reasons", "order_id",
         }
         assert set(decision["checks"].keys()) == {
             "agent_permission", "customer_consent", "cart_integrity",
@@ -197,6 +199,86 @@ def test_inventory_endpoint_returns_the_documented_shape(client, merchant_header
     assert set(item.keys()) == {"product_id", "name", "stock", "low_stock"}
 
 
+def test_agents_endpoint_returns_the_documented_shape(client, merchant_headers):
+    response = client.get("/dashboard/agents", headers=merchant_headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert isinstance(body, list)
+    assert len(body) >= 1
+    agent = body[0]
+    assert set(agent.keys()) == {
+        "agent_id", "role", "status", "created_at", "max_autonomous_amount_paise",
+    }
+    assert agent["status"] in ("active", "disabled")
+
+
+def test_audit_events_endpoint_returns_paginated_shape_with_source_field(client, merchant_headers):
+    response = client.get("/dashboard/audit-events?limit=5&offset=0", headers=merchant_headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert "events" in body and "total_count" in body
+    assert len(body["events"]) <= 5
+    if body["events"]:
+        event = body["events"][0]
+        assert set(event.keys()) == {
+            "id", "timestamp", "source", "event_type", "decision", "reason",
+            "session_id", "customer_id", "customer_label",
+        }
+        assert event["source"] in ("AGENTGUARD", "PAYMENT")
+
+
+def test_audit_events_endpoint_rejects_limit_above_the_documented_cap(client, merchant_headers):
+    response = client.get("/dashboard/audit-events?limit=1000", headers=merchant_headers)
+    assert response.status_code == 422
+
+
+def test_order_detail_endpoint_rejects_missing_token(client, db_connection):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id FROM orders LIMIT 1")
+        row = cur.fetchone()
+    if row is None:
+        pytest.skip("no orders exist yet in this environment")
+    response = client.get(f"/dashboard/orders/{row[0]}")
+    assert response.status_code == 401
+
+
+def test_order_detail_endpoint_returns_the_documented_shape(client, merchant_headers, db_connection):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id FROM orders LIMIT 1")
+        row = cur.fetchone()
+    if row is None:
+        pytest.skip("no orders exist yet in this environment")
+
+    response = client.get(f"/dashboard/orders/{row[0]}", headers=merchant_headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body.keys()) == {
+        "order_id", "status", "amount_paise", "currency", "razorpay_order_id",
+        "razorpay_payment_id", "created_at", "updated_at", "customer_id",
+        "customer_label", "cart_id", "items", "guard_decision_id", "decision",
+        "checks", "reasons", "requested_amount_paise", "authoritative_amount_paise",
+        "idempotency_key", "guard_decision_at", "confirmed_at", "audit_events",
+    }
+    assert body["decision"] == "ALLOW", "an orders row only ever exists for an ALLOW decision"
+
+
+def test_order_detail_endpoint_404s_for_an_unknown_order_id(client, merchant_headers):
+    response = client.get(f"/dashboard/orders/{uuid.uuid4()}", headers=merchant_headers)
+    assert response.status_code == 404
+
+
+def test_order_detail_endpoint_response_contains_no_secret_markers(client, merchant_headers, db_connection):
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id FROM orders LIMIT 1")
+        row = cur.fetchone()
+    if row is None:
+        pytest.skip("no orders exist yet in this environment")
+    response = client.get(f"/dashboard/orders/{row[0]}", headers=merchant_headers)
+    body_text = response.text.lower()
+    for marker in SECRET_MARKERS:
+        assert marker not in body_text, f"response leaked a secret-shaped marker: {marker!r}"
+
+
 # --- read-only / no mutation ------------------------------------------------
 
 def test_dashboard_endpoints_only_accept_get(client, merchant_headers):
@@ -210,7 +292,8 @@ def test_calling_every_dashboard_endpoint_does_not_change_row_counts(client, mer
         with db_connection.cursor() as cur:
             cur.execute(
                 "SELECT (SELECT count(*) FROM orders), (SELECT count(*) FROM guard_decisions), "
-                "(SELECT count(*) FROM products), (SELECT count(*) FROM carts)"
+                "(SELECT count(*) FROM products), (SELECT count(*) FROM carts), "
+                "(SELECT count(*) FROM agents)"
             )
             return cur.fetchone()
 

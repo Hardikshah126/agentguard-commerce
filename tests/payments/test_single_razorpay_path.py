@@ -43,6 +43,17 @@ ALLOWED_CREATE_ORDER_CALLERS = {
     REPO_ROOT / "services" / "payments" / "service.py",
     REPO_ROOT / "apps" / "api" / "routes" / "payments.py",  # get_create_order's default, tests override it
     REPO_ROOT / "services" / "payments" / "razorpay_client.py",  # the definition itself
+    # AgentGuard Security Lab (upgrade task section 1): a merchant-only
+    # tool that runs REAL scenarios through the REAL create_payment(),
+    # supplying create_payment()'s own pre-existing, already-documented
+    # injectable `create_order` parameter with a fake ("this module's own
+    # tests, and nothing else" -- the Security Lab is the first non-test,
+    # in-application caller of that same sanctioned override point, so a
+    # presenter re-running a demo scenario doesn't hit the real Razorpay
+    # network). It never imports razorpay_client or the raw SDK -- proven
+    # independently by tests/security_lab/test_service.py's own
+    # test_module_never_imports_razorpay_client_directly.
+    REPO_ROOT / "services" / "security_lab" / "service.py",
 }
 
 

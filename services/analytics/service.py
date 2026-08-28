@@ -105,6 +105,13 @@ class Decision:
     idempotency_key: str
     checks: dict
     reasons: list[str]
+    # The real orders.id this decision produced, via orders.guard_decision_id
+    # (one order per ALLOW decision, at most -- see services/payments/
+    # service.py's create_payment, the only INSERT INTO orders in the
+    # codebase). Always null for a BLOCK decision, which never creates an
+    # order. Lets the dashboard link straight to Order Investigation
+    # (Upgrade task section 6/10) without a second lookup.
+    order_id: str | None
 
 
 @dataclass
@@ -125,6 +132,83 @@ class InventoryItem:
 class Inventory:
     items: list[InventoryItem]
     low_stock_threshold: int = field(default=LOW_STOCK_THRESHOLD)
+
+
+@dataclass
+class AgentInfo:
+    agent_id: str
+    role: str
+    status: str
+    created_at: str
+    max_autonomous_amount_paise: int
+
+
+@dataclass
+class AuditEvent:
+    id: str
+    timestamp: str
+    source: str  # "AGENTGUARD" | "PAYMENT" -- which real table this row came from, never blurred
+    event_type: str
+    decision: str | None
+    reason: str | None
+    session_id: str
+    customer_id: str
+    customer_label: str
+
+
+@dataclass
+class AuditEventsPage:
+    events: list[AuditEvent]
+    total_count: int
+
+
+@dataclass
+class OrderLineItem:
+    product_id: str
+    name: str
+    quantity: int
+    unit_price_paise: int
+    line_total_paise: int
+
+
+@dataclass
+class OrderAuditEvent:
+    id: str
+    timestamp: str
+    actor: str
+    action: str
+    decision: str | None
+    reason: str | None
+
+
+@dataclass
+class OrderDetail:
+    order_id: str
+    status: str
+    amount_paise: int
+    currency: str
+    razorpay_order_id: str | None
+    razorpay_payment_id: str | None
+    created_at: str
+    updated_at: str
+    customer_id: str
+    customer_label: str
+    cart_id: str
+    items: list[OrderLineItem]
+    guard_decision_id: str
+    decision: str
+    checks: dict
+    reasons: list[str]
+    requested_amount_paise: int | None
+    authoritative_amount_paise: int
+    idempotency_key: str
+    guard_decision_at: str
+    confirmed_at: str | None
+    audit_events: list[OrderAuditEvent]
+
+
+class OrderNotFoundError(Exception):
+    pass
 
 
 def _get_default_merchant_id(conn: psycopg.Connection) -> str:
@@ -348,9 +432,11 @@ def get_decisions(
             SELECT
                 gd.id, gd.created_at, gd.customer_id, cu.name AS customer_name,
                 gd.decision, gd.authoritative_amount_paise, gd.requested_amount_paise,
-                gd.cart_id, gd.cart_version, gd.idempotency_key, gd.checks, gd.reasons
+                gd.cart_id, gd.cart_version, gd.idempotency_key, gd.checks, gd.reasons,
+                o.id AS order_id
             FROM guard_decisions gd
             JOIN customers cu ON cu.id = gd.customer_id
+            LEFT JOIN orders o ON o.guard_decision_id = gd.id
             ORDER BY {order_clause}
             LIMIT %s OFFSET %s
             """,
@@ -379,6 +465,7 @@ def get_decisions(
                 idempotency_key=row["idempotency_key"],
                 checks=row["checks"],
                 reasons=row["reasons"],
+                order_id=str(row["order_id"]) if row["order_id"] is not None else None,
             )
         )
 
@@ -406,3 +493,210 @@ def get_inventory(conn: psycopg.Connection) -> Inventory:
         for row in rows
     ]
     return Inventory(items=items, low_stock_threshold=LOW_STOCK_THRESHOLD)
+
+
+def get_agents(conn: psycopg.Connection) -> list[AgentInfo]:
+    """Upgrade task section 9 -- read-only visualization of the existing
+    agents table and the merchant's max_autonomous_amount_paise (the exact
+    same value services/agentguard/evaluate.py's transaction_limit check
+    reads via _get_merchant_limit). No new authorization system: this is a
+    SELECT over rows Day 1's seed already wrote, nothing here can change an
+    agent's status or the limit -- there is no UPDATE anywhere in this
+    module."""
+    merchant_id = _get_default_merchant_id(conn)
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT a.id, a.role, a.status, a.created_at, m.max_autonomous_amount_paise "
+            "FROM agents a JOIN merchants m ON m.id = a.merchant_id "
+            "WHERE a.merchant_id = %s ORDER BY a.created_at ASC",
+            (merchant_id,),
+        )
+        rows = cur.fetchall()
+
+    return [
+        AgentInfo(
+            agent_id=row["id"],
+            role=row["role"],
+            status=row["status"],
+            created_at=row["created_at"].isoformat(),
+            max_autonomous_amount_paise=row["max_autonomous_amount_paise"],
+        )
+        for row in rows
+    ]
+
+
+def get_audit_events(
+    conn: psycopg.Connection, *, limit: int = 20, offset: int = 0,
+) -> AuditEventsPage:
+    """Upgrade task section 6 -- Audit Explorer. A real UNION of the only
+    two tables that actually record security/payment-lifecycle events in
+    this codebase: guard_decisions (every AgentGuard evaluation, ALLOW or
+    BLOCK) and audit_logs (payment-lifecycle writes from
+    services/payments/service.py -- PAYMENT_SUCCESS, PAYMENT_FAILED,
+    PAYMENT_RECONCILIATION; see that module's _write_audit_log call sites
+    for the exhaustive, real list of `action` values -- there is no
+    catalog-search, cart-update, or customer-intent event log anywhere in
+    this codebase, so no such event ever appears here). Every row's
+    `source` field says exactly which table it came from -- AGENTGUARD
+    rows are never relabeled as PAYMENT rows or vice versa, and no row
+    from one table borrows a field (id, decision, reason) from the other.
+    customer_label uses the exact same customers.name-or-guest-id fallback
+    as get_decisions, resolved for audit_logs rows via
+    audit_logs.session_id -> sessions.customer_id (audit_logs itself has
+    no customer_id column)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT (SELECT count(*) FROM guard_decisions) + (SELECT count(*) FROM audit_logs)"
+        )
+        total_count = cur.fetchone()[0]
+
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT * FROM (
+                SELECT
+                    gd.id AS id, gd.created_at AS timestamp, 'AGENTGUARD' AS source,
+                    gd.decision AS event_type, gd.decision AS decision,
+                    NULL::text AS reason, gd.session_id AS session_id,
+                    gd.customer_id AS customer_id, cu1.name AS customer_name
+                FROM guard_decisions gd
+                JOIN customers cu1 ON cu1.id = gd.customer_id
+
+                UNION ALL
+
+                SELECT
+                    al.id AS id, al.timestamp AS timestamp, 'PAYMENT' AS source,
+                    al.action AS event_type, al.decision AS decision,
+                    al.reason AS reason, al.session_id AS session_id,
+                    s.customer_id AS customer_id, cu2.name AS customer_name
+                FROM audit_logs al
+                JOIN sessions s ON s.id = al.session_id
+                JOIN customers cu2 ON cu2.id = s.customer_id
+            ) unified
+            ORDER BY timestamp DESC
+            LIMIT %s OFFSET %s
+            """,
+            (limit, offset),
+        )
+        rows = cur.fetchall()
+
+    events = [
+        AuditEvent(
+            id=str(row["id"]),
+            timestamp=row["timestamp"].isoformat(),
+            source=row["source"],
+            event_type=row["event_type"],
+            decision=row["decision"],
+            reason=row["reason"],
+            session_id=str(row["session_id"]),
+            customer_id=str(row["customer_id"]),
+            customer_label=row["customer_name"] or f"Guest {str(row['customer_id'])[:8]}",
+        )
+        for row in rows
+    ]
+    return AuditEventsPage(events=events, total_count=total_count)
+
+
+def get_order_detail(conn: psycopg.Connection, order_id: str) -> OrderDetail:
+    """Upgrade task section 6 -- Order Investigation. Every field here is a
+    straight read of orders/guard_decisions/customer_confirmations/
+    cart_items/products/audit_logs -- no recomputation, no re-evaluation.
+    razorpay_order_id/razorpay_payment_id are Razorpay's own opaque
+    reference ids (safe to display, per docs/security.md); nothing else
+    Razorpay-shaped is read or returned (no key, no secret, no signature).
+    audit_events is scoped to exactly this order via
+    audit_logs.input->>'order_id' -- the same field
+    services/payments/service.py's _write_audit_log calls always set,
+    never a broader session-wide read that could pull in an unrelated
+    order's events for a customer with more than one order."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT
+                o.id, o.status, o.amount_paise, o.currency, o.razorpay_order_id,
+                o.razorpay_payment_id, o.created_at, o.updated_at,
+                o.customer_id, cu.name AS customer_name, o.cart_id,
+                gd.id AS guard_decision_id, gd.decision, gd.checks, gd.reasons,
+                gd.requested_amount_paise, gd.authoritative_amount_paise,
+                gd.idempotency_key, gd.created_at AS guard_decision_at,
+                cc.confirmed_at
+            FROM orders o
+            JOIN customers cu ON cu.id = o.customer_id
+            JOIN guard_decisions gd ON gd.id = o.guard_decision_id
+            JOIN customer_confirmations cc ON cc.id = o.confirmation_id
+            WHERE o.id = %s
+            """,
+            (order_id,),
+        )
+        row = cur.fetchone()
+    if row is None:
+        raise OrderNotFoundError(f"no such order: {order_id}")
+
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT ci.product_id, p.name, ci.quantity, ci.unit_price_paise, ci.line_total_paise
+            FROM cart_items ci
+            JOIN products p ON p.id = ci.product_id
+            WHERE ci.cart_id = %s
+            ORDER BY p.name
+            """,
+            (row["cart_id"],),
+        )
+        item_rows = cur.fetchall()
+
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT id, timestamp, actor, action, decision, reason
+            FROM audit_logs
+            WHERE input ->> 'order_id' = %s
+            ORDER BY timestamp ASC
+            """,
+            (order_id,),
+        )
+        audit_rows = cur.fetchall()
+
+    return OrderDetail(
+        order_id=str(row["id"]),
+        status=row["status"],
+        amount_paise=row["amount_paise"],
+        currency=row["currency"],
+        razorpay_order_id=row["razorpay_order_id"],
+        razorpay_payment_id=row["razorpay_payment_id"],
+        created_at=row["created_at"].isoformat(),
+        updated_at=row["updated_at"].isoformat(),
+        customer_id=str(row["customer_id"]),
+        customer_label=row["customer_name"] or f"Guest {str(row['customer_id'])[:8]}",
+        cart_id=str(row["cart_id"]),
+        items=[
+            OrderLineItem(
+                product_id=str(item["product_id"]),
+                name=item["name"],
+                quantity=item["quantity"],
+                unit_price_paise=item["unit_price_paise"],
+                line_total_paise=item["line_total_paise"],
+            )
+            for item in item_rows
+        ],
+        guard_decision_id=str(row["guard_decision_id"]),
+        decision=row["decision"],
+        checks=row["checks"],
+        reasons=row["reasons"],
+        requested_amount_paise=row["requested_amount_paise"],
+        authoritative_amount_paise=row["authoritative_amount_paise"],
+        idempotency_key=row["idempotency_key"],
+        guard_decision_at=row["guard_decision_at"].isoformat(),
+        confirmed_at=row["confirmed_at"].isoformat() if row["confirmed_at"] else None,
+        audit_events=[
+            OrderAuditEvent(
+                id=str(event["id"]),
+                timestamp=event["timestamp"].isoformat(),
+                actor=event["actor"],
+                action=event["action"],
+                decision=event["decision"],
+                reason=event["reason"],
+            )
+            for event in audit_rows
+        ],
+    )
