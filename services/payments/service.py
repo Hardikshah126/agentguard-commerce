@@ -262,6 +262,8 @@ def create_payment(
             "amount_paise": existing_order["amount_paise"],
             "currency": existing_order["currency"],
             "razorpay_key_id": merchant["razorpay_key_id"],
+            "checks": decision.checks,
+            "requested_amount_paise": decision.requested_amount_paise,
         }
 
     if decision.confirmation_id is None:
@@ -309,6 +311,8 @@ def create_payment(
         "amount_paise": order_row["amount_paise"],
         "currency": order_row["currency"],
         "razorpay_key_id": merchant["razorpay_key_id"],
+        "checks": decision.checks,
+        "requested_amount_paise": decision.requested_amount_paise,
     }
 
 

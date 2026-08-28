@@ -6,6 +6,9 @@ can use to state what actually gets charged; that is always
 services/agentguard/evaluate.py's authoritative_amount_paise, which this
 schema surfaces read-only, on the response side, as
 PaymentAllowOut.amount_paise / PaymentBlockOut.expected_amount_paise.
+PaymentAllowOut.requested_amount_paise (added for the customer-facing
+AgentGuard checkpoint UI) is the same untrusted value echoed back for
+display/comparison only -- never the amount charged.
 
 PaymentAllowOut/PaymentBlockOut are a discriminated union on `decision` --
 apps/api/routes/payments.py intentionally does not declare a single
@@ -27,6 +30,18 @@ class PaymentAllowOut(BaseModel):
     amount_paise: int
     currency: str
     razorpay_key_id: str  # publishable key only -- never the secret
+    # Added for the customer-facing AgentGuard checkpoint UI (payment UX
+    # task): the SAME per-check PASS/FAIL dict and the SAME untrusted
+    # requested_amount_paise value PaymentBlockOut already exposed --
+    # AgentGuard.evaluate() always computes all six checks regardless of
+    # decision (services/agentguard/evaluate.py's own docstring: "ALL
+    # recorded in checks regardless of which one(s) fail"); this was
+    # already sitting on the `decision` object services/payments/
+    # service.py's create_payment() holds at both ALLOW return points, just
+    # not previously returned to the caller. No new computation, no change
+    # to evaluate() or to what determines ALLOW/BLOCK.
+    checks: dict[str, str]
+    requested_amount_paise: int | None
 
 
 class PaymentBlockOut(BaseModel):

@@ -285,6 +285,14 @@ def test_no_razorpay_secret_anywhere_in_response(client, auth_headers, nike_air_
 def test_allow_response_only_ever_contains_the_publishable_key_field(
     client, auth_headers, nike_air_run_id, fake_razorpay,
 ):
+    """`checks` and `requested_amount_paise` were added for the customer-
+    facing AgentGuard checkpoint UI (payment UX task) -- both are
+    non-secret, already-computed-elsewhere values (see
+    PaymentAllowOut's own docstring). This test's real invariant is that
+    no OTHER field -- razorpay_key_secret, webhook secrets, raw provider
+    responses, anything else -- ever sneaks into the ALLOW response; that
+    remains an exact-set assertion, just updated to the current, reviewed
+    field list rather than weakened to a subset check."""
     cart_id, cart, confirmation = _confirm_cart(client, auth_headers, nike_air_run_id)
     response = client.post(
         "/payments/create", headers=auth_headers,
@@ -293,8 +301,79 @@ def test_allow_response_only_ever_contains_the_publishable_key_field(
     from apps.api.schemas.payments import PaymentAllowOut
 
     assert set(PaymentAllowOut.model_fields.keys()) == {
-        "decision", "order_id", "razorpay_order_id", "amount_paise", "currency", "razorpay_key_id",
+        "decision", "order_id", "razorpay_order_id", "amount_paise", "currency",
+        "razorpay_key_id", "checks", "requested_amount_paise",
     }
+
+
+# --- Payment UX task: the AgentGuard checkpoint's data source -------------
+#
+# The customer-facing checkpoint (apps/web/src/components/payment/
+# AgentGuardCheckpoint.tsx) renders `checks`/`requested_amount_paise`
+# exactly as this endpoint returns them, on BOTH ALLOW and BLOCK -- no
+# frontend code computes a check result. These tests prove the backend
+# side of that guarantee: what's returned is the SAME data
+# guard_decisions actually recorded, for every one of AgentGuard's six
+# named checks, in both cases.
+
+def test_allow_response_checks_exactly_match_the_recorded_guard_decision(
+    client, auth_headers, nike_air_run_id, fake_razorpay, db_connection,
+):
+    cart_id, cart, confirmation = _confirm_cart(client, auth_headers, nike_air_run_id)
+    response = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": cart["total_paise"]},
+    )
+    body = response.json()
+    assert body["decision"] == "ALLOW"
+
+    with db_connection.cursor() as cur:
+        cur.execute(
+            "SELECT checks FROM guard_decisions WHERE cart_id = %s ORDER BY created_at DESC LIMIT 1",
+            (cart_id,),
+        )
+        (recorded_checks,) = cur.fetchone()
+
+    assert body["checks"] == recorded_checks
+    assert set(body["checks"].keys()) == {
+        "agent_permission", "customer_consent", "cart_integrity",
+        "inventory", "transaction_limit", "idempotency",
+    }
+    assert all(status == "PASS" for status in body["checks"].values()), (
+        "an ALLOW decision means all six checks passed -- AgentGuard.evaluate() "
+        "never returns ALLOW with any check recorded as FAIL"
+    )
+    assert body["requested_amount_paise"] == cart["total_paise"]
+
+
+def test_block_response_checks_exactly_match_the_recorded_guard_decision(
+    client, auth_headers, nike_air_run_id, db_connection,
+):
+    """The failure-demo scenario: a wrong requested_amount_paise. Confirms
+    the six checks and the specific FAILing one (cart_integrity) returned
+    to the client are byte-identical to what's actually stored -- the
+    frontend never recomputes or reinterprets this."""
+    cart_id, cart, confirmation = _confirm_cart(client, auth_headers, nike_air_run_id, quantity=1)
+    wrong_amount = cart["total_paise"] * 10
+    response = client.post(
+        "/payments/create", headers=auth_headers,
+        json={"requested_amount_paise": wrong_amount},
+    )
+    body = response.json()
+    assert body["decision"] == "BLOCK"
+
+    with db_connection.cursor() as cur:
+        cur.execute(
+            "SELECT checks, reasons FROM guard_decisions WHERE cart_id = %s ORDER BY created_at DESC LIMIT 1",
+            (cart_id,),
+        )
+        recorded_checks, recorded_reasons = cur.fetchone()
+
+    assert body["checks"] == recorded_checks
+    assert body["checks"]["cart_integrity"] == "FAIL"
+    assert body["reasons"] == recorded_reasons
+    assert body["expected_amount_paise"] == cart["total_paise"]
+    assert body["requested_amount_paise"] == wrong_amount
 
 
 # --- Day 7 regression: Razorpay order creation failure ---------------------

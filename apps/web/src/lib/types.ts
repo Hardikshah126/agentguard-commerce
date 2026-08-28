@@ -86,6 +86,19 @@ export interface Confirmation {
  * -- a discriminated union on `decision`, matching the backend's own
  * "two shapes, not one" response for POST /payments/create.
  */
+/** The six checks AgentGuard.evaluate() always records, in the fixed
+ * order services/agentguard/evaluate.py's CHECK_NAMES defines them --
+ * same type already used by the Day 11 merchant dashboard
+ * (lib/types.ts's AgentGuardCheckName), reused here rather than
+ * redeclared. */
+export type PaymentCheckName =
+  | "agent_permission"
+  | "customer_consent"
+  | "cart_integrity"
+  | "inventory"
+  | "transaction_limit"
+  | "idempotency";
+
 export interface PaymentAllow {
   decision: "ALLOW";
   order_id: string;
@@ -95,11 +108,19 @@ export interface PaymentAllow {
   currency: string;
   /** Publishable key only -- never the secret. */
   razorpay_key_id: string;
+  /** Recorded exactly as AgentGuard evaluated them -- never recomputed
+   * client-side. Added so the customer-facing AgentGuard checkpoint can
+   * show real per-check results on ALLOW too, not just on BLOCK. */
+  checks: Record<PaymentCheckName, "PASS" | "FAIL">;
+  /** The SAME untrusted value from the request, echoed back for
+   * comparison/display only -- never the amount charged (that's always
+   * amount_paise above, AgentGuard's own authoritative recompute). */
+  requested_amount_paise: number | null;
 }
 
 export interface PaymentBlock {
   decision: "BLOCK";
-  checks: Record<string, string>;
+  checks: Record<PaymentCheckName, "PASS" | "FAIL">;
   reasons: string[];
   /** Integer paise. Never format directly -- use formatPaiseAsRupees. */
   expected_amount_paise: number;
