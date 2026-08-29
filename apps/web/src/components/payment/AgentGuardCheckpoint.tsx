@@ -112,8 +112,12 @@ export function AgentGuardCheckpoint({
         <div className="flex items-center gap-2">
           <span aria-hidden className="text-lg">🛡</span>
           <div>
-            <p className="text-sm font-semibold">AgentGuard</p>
-            <p className="text-xs text-neutral-400">Independent security checkpoint -- not Razorpay</p>
+            <p className="text-sm font-semibold">AgentGuard Security Checkpoint</p>
+            <p className="text-xs text-neutral-400">
+              {phase === "checking"
+                ? "Before money moves: is this transaction actually safe?"
+                : "Independent security checkpoint -- not Razorpay"}
+            </p>
           </div>
         </div>
         <SecurityPipeline stage={pipelineStage} decision={decision} />
@@ -237,13 +241,18 @@ function AllowView({
   razorpayOpened: boolean;
 }) {
   const matches = result.requested_amount_paise === null || result.requested_amount_paise === result.amount_paise;
+  const passedCount = Object.values(result.checks).filter((s) => s === "PASS").length;
+  const totalChecks = Object.values(result.checks).length;
 
   return (
     <div className="flex flex-col gap-3">
       <div className="rounded border border-green-700 bg-green-950/60 px-3 py-3 text-center">
-        <p className="text-sm font-semibold tracking-wide text-green-400">✓ TRANSACTION AUTHORIZED</p>
+        <p className="text-xs font-semibold tracking-wide text-green-400">
+          {passedCount} / {totalChecks} SECURITY CHECKS PASSED
+        </p>
+        <p className="mt-2 text-sm font-semibold tracking-wide text-green-400">🟢 TRANSACTION AUTHORIZED</p>
         <p className="mt-1 text-2xl font-semibold text-white">{formatPaiseAsRupees(result.amount_paise)}</p>
-        <p className="mt-1 text-xs text-green-300">AgentGuard verified the transaction.</p>
+        <p className="mt-1 text-xs text-green-300">AgentGuard verified the transaction independently of the AI.</p>
       </div>
 
       <SecurityPosture checks={result.checks} decision="ALLOW" />
@@ -257,8 +266,14 @@ function AllowView({
 
       <CheckList checks={result.checks} reasons={[]} />
 
+      <p className="text-center text-xs text-neutral-500">
+        This decision is recorded in AgentGuard&apos;s audit trail.
+      </p>
+
       <p className="text-center text-xs text-neutral-400">
-        {razorpayOpened ? "Opening secure payment…" : "Proceeding to secure payment…"}
+        {razorpayOpened
+          ? "Payment execution unlocked -- opening secure payment…"
+          : "Payment execution unlocked -- proceeding to secure payment…"}
       </p>
     </div>
   );
@@ -268,7 +283,7 @@ function BlockView({ result }: { result: Extract<PaymentResult, { decision: "BLO
   return (
     <div className="flex flex-col gap-3">
       <div className="rounded border border-red-700 bg-red-950/60 px-3 py-3 text-center">
-        <p className="text-sm font-semibold tracking-wide text-red-400">🛡 AgentGuard stopped this payment</p>
+        <p className="text-base font-semibold tracking-wide text-red-400">🔴 TRANSACTION BLOCKED</p>
         <p className="mt-1 text-sm text-red-200">{blockHeadline(result.checks)}</p>
       </div>
 
@@ -283,14 +298,25 @@ function BlockView({ result }: { result: Extract<PaymentResult, { decision: "BLO
 
       <CheckList checks={result.checks} reasons={result.reasons} />
 
-      <div className="rounded border border-red-800 bg-red-950/40 p-3 text-xs">
-        <p className="flex items-center gap-1.5 font-medium text-red-300">
-          <span aria-hidden>✓</span> Your payment was NOT sent to Razorpay.
+      <div className="rounded border border-red-800 bg-red-950/40 p-4">
+        <p className="text-center text-[11px] font-semibold uppercase tracking-wide text-red-400">
+          Payment Execution
         </p>
-        <p className="mt-1 flex items-center gap-1.5 text-red-400">
-          <span aria-hidden>✓</span> Your cart was not charged.
-        </p>
+        <div className="mt-3 grid grid-cols-2 gap-3 border-t border-red-900 pt-3 text-center">
+          <div>
+            <p className="text-lg font-semibold text-red-300">🚫 NOT CALLED</p>
+            <p className="mt-0.5 text-[11px] text-red-400">Razorpay</p>
+          </div>
+          <div>
+            <p className="text-lg font-semibold text-red-300">₹0 CHARGED</p>
+            <p className="mt-0.5 text-[11px] text-red-400">Your cart</p>
+          </div>
+        </div>
       </div>
+
+      <p className="text-center text-xs text-neutral-500">
+        This decision is recorded in AgentGuard&apos;s audit trail.
+      </p>
 
       <a
         href="#cart"

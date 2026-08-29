@@ -77,6 +77,9 @@ export default async function Home({
         <p className="text-sm text-neutral-500">
           AgentGuard Commerce. Test Mode payments only.
         </p>
+        <p className="mt-1 text-xs italic text-neutral-400">
+          The AI can request a transaction. It cannot authorize one.
+        </p>
       </header>
 
       <ChatPanel />

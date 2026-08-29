@@ -19,8 +19,11 @@ export default async function SecurityLabPage() {
         <Link href="/dashboard" className="text-sm text-neutral-500 underline">
           ← Command Center
         </Link>
-        <h1 className="mt-2 text-2xl font-semibold">AgentGuard Security Lab</h1>
+        <h1 className="mt-2 text-2xl font-semibold">🛡 AgentGuard Security Lab</h1>
         <p className="text-sm text-neutral-500">
+          See what happens when an AI tries something it shouldn&apos;t.
+        </p>
+        <p className="mt-1 text-xs text-neutral-500">
           Every scenario runs the real create_payment() / AgentGuard.evaluate() path against
           fresh, real fixture data. AgentGuard remains authoritative -- results are never
           hardcoded.

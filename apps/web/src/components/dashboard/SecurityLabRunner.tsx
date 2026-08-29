@@ -16,6 +16,18 @@ import { TransactionTimeline, type TimelineEvent } from "./TransactionTimeline";
  * every value rendered below is exactly what the last real API response
  * contained.
  */
+// Static per-scenario icon describing what each REAL, backend-defined
+// scenario tests -- not a live result. services/security_lab/service.py's
+// SCENARIOS dict fixes these six keys/labels; "normal_purchase" is the
+// only scenario built to demonstrate ALLOW, the rest are built to
+// demonstrate a specific BLOCK. Runs still call the real AgentGuard path,
+// so an actual outcome can differ from this label -- ScenarioResultView
+// below always renders the real decision regardless.
+const SCENARIO_ICON: Record<string, string> = {
+  normal_purchase: "🟢",
+};
+const DEFAULT_SCENARIO_ICON = "🔴";
+
 export function SecurityLabRunner({ scenarios }: { scenarios: SecurityLabScenarioInfo[] }) {
   const [selected, setSelected] = useState(scenarios[0]?.key ?? "");
   const [running, setRunning] = useState(false);
@@ -57,7 +69,7 @@ export function SecurityLabRunner({ scenarios }: { scenarios: SecurityLabScenari
                 : "rounded border border-neutral-300 px-3 py-2 text-sm dark:border-neutral-700"
             }
           >
-            {s.label}
+            {SCENARIO_ICON[s.key] ?? DEFAULT_SCENARIO_ICON} {s.label}
           </button>
         ))}
       </div>
@@ -106,6 +118,7 @@ function ScenarioResultView({ result }: { result: SecurityLabResult }) {
           authoritativeAmountPaise={result.authoritative_amount_paise}
           decision={result.decision}
           razorpayCalled={result.razorpay_called}
+          checks={activeChecks}
         />
 
         <div className="flex flex-col gap-3">

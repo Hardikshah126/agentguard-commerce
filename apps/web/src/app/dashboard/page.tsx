@@ -6,6 +6,7 @@ import { AgentVsAgentGuardVisual } from "@/components/dashboard/AgentVsAgentGuar
 import { AuditExplorer } from "@/components/dashboard/AuditExplorer";
 import { BlockedTransactionsPanel } from "@/components/dashboard/BlockedTransactionsPanel";
 import { InventoryWidget } from "@/components/dashboard/InventoryWidget";
+import { MachineFacingVisual } from "@/components/dashboard/MachineFacingVisual";
 import { OverviewCards } from "@/components/dashboard/OverviewCards";
 import { PaymentSecurityVisual } from "@/components/dashboard/PaymentSecurityVisual";
 import { RevenueChart } from "@/components/dashboard/RevenueChart";
@@ -53,8 +54,8 @@ export default async function DashboardPage() {
         <div>
           <h1 className="text-2xl font-semibold">AgentGuard Command Center</h1>
           <p className="text-sm text-neutral-500">
-            AI can request actions. AgentGuard independently evaluates them.
-            Only authorized, validated transactions reach payment. Read-only.
+            The AI can request a transaction. It cannot authorize one. AI activity is
+            observable, bounded and independently authorized. Read-only.
           </p>
         </div>
         <Link
@@ -65,18 +66,14 @@ export default async function DashboardPage() {
         </Link>
       </header>
 
-      <OverviewCards
-        summary={summary}
-        agentGuardEvaluations={agentGuardSummary.total_evaluations}
-        averageEvaluationLatencyMs={agentGuardSummary.average_evaluation_latency_ms}
-      />
-
-      <RevenueChart />
-
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <BlockedTransactionsPanel decisions={recentDecisions.decisions} />
-        <InventoryWidget inventory={inventory} />
-      </div>
+      {/*
+        Storytelling upgrade task, "COMMAND CENTER" section: security
+        activity, ALLOW/BLOCK activity, block reasons, decisions, and the
+        transaction timeline come first -- revenue/orders/inventory move
+        into a clearly secondary "Business Metrics" section further down.
+        Nothing below is removed, only reordered.
+      */}
+      <PaymentSecurityVisual />
 
       {latestDecision && (
         <section className="flex flex-col gap-3 rounded-lg border border-neutral-200 p-4 dark:border-neutral-800">
@@ -103,19 +100,36 @@ export default async function DashboardPage() {
               authoritativeAmountPaise={latestDecision.authoritative_amount_paise}
               decision={latestDecision.decision}
               razorpayCalled={latestDecision.decision === "ALLOW"}
+              checks={latestDecision.checks}
             />
             <SecurityPosture checks={latestDecision.checks} decision={latestDecision.decision} />
           </div>
         </section>
       )}
 
-      <AgentPermissions agents={agents} />
+      <BlockedTransactionsPanel decisions={recentDecisions.decisions} />
 
       <AgentGuardDecisionTable />
 
       <AuditExplorer />
 
-      <PaymentSecurityVisual />
+      <AgentPermissions agents={agents} />
+
+      <MachineFacingVisual />
+
+      <div className="mt-2 flex flex-col gap-4 border-t border-neutral-200 pt-6 dark:border-neutral-800">
+        <h2 className="text-sm font-semibold text-neutral-500">Business Metrics</h2>
+
+        <OverviewCards
+          summary={summary}
+          agentGuardEvaluations={agentGuardSummary.total_evaluations}
+          averageEvaluationLatencyMs={agentGuardSummary.average_evaluation_latency_ms}
+        />
+
+        <RevenueChart />
+
+        <InventoryWidget inventory={inventory} />
+      </div>
     </main>
   );
 }
