@@ -79,6 +79,34 @@ def resolve_or_create_session(
     return context, raw_token
 
 
+def require_machine_client(
+    x_machine_token: str | None = Header(default=None, alias="X-Machine-Token"),
+) -> None:
+    """Machine-facing commerce API's outer gate (apps/api/routes/commerce.py).
+
+    A DIFFERENT header from Authorization on purpose: every /commerce/*
+    route that also touches a cart (create/items/confirm/pay) is gated by
+    BOTH this AND require_session below -- an external AI buyer presents
+    its machine credential on X-Machine-Token and its (separately issued)
+    session bearer token on Authorization, the same two-layer shape a real
+    integration would have (who is the calling system, vs. whose cart is
+    this). Reusing Authorization for both would make the two credentials
+    mutually exclusive on the same request, which is not what "the machine
+    client owns this session" is supposed to mean.
+
+    Same constant-time-compare, same-401-either-way discipline as
+    require_merchant immediately below -- this is not a new authentication
+    *system*, just a second static shared secret compared the same way
+    (docs/security.md's AD-09 note: a future network-reachable agent
+    integration "needs real service-to-service auth... at that point",
+    which is exactly what this is)."""
+    settings = get_settings()
+    if not x_machine_token or not settings.machine_api_token or not hmac.compare_digest(
+        x_machine_token, settings.machine_api_token
+    ):
+        raise HTTPException(status_code=401, detail="invalid or missing machine API token")
+
+
 def require_merchant(authorization: str | None = Header(default=None)) -> None:
     """Day 11: the merchant dashboard's auth gate (apps/api/routes/
     dashboard.py). NOT a variant of require_session above -- a session

@@ -1,33 +1,39 @@
+import Link from "next/link";
+
 /**
- * Storytelling upgrade task, "MACHINE-FACING STORY" section -- explanatory
- * only, same contract as PaymentSecurityVisual: no per-transaction runtime
- * state, no claim about any specific request.
- *
- * Unlike PaymentSecurityVisual (which diagrams an architecture this
- * codebase actually runs today), this diagram is explicitly conceptual:
- * no machine-facing/agent-to-agent commerce endpoint exists in this build
- * -- there is no second API surface, no MCP server, no protocol
- * integration. The only thing this component asserts is architectural:
- * IF a merchant exposed one, it would sit in front of the same real
- * create_payment()/AgentGuard.evaluate() path everything else on this
- * page does, not a new authorization layer. That's why it's labeled
- * "Illustrative" rather than drawn identically to the real diagram above
- * -- never implying a feature that isn't built.
+ * Storytelling upgrade task, "MACHINE-FACING STORY" section -- originally
+ * explanatory-only ("no machine-facing commerce endpoint exists in this
+ * build"). The machine-facing commerce API upgrade (apps/api/routes/
+ * commerce.py) made that literally true: MACHINE COMMERCE API is no longer
+ * hypothetical, so its box is drawn solid, like AGENTGUARD's, and links to
+ * the real demo (app/dashboard/machine-commerce/page.tsx). This component
+ * still renders no per-transaction runtime state of its own -- the real,
+ * per-run result is shown by MachineCommerceRunner on that page, never
+ * fabricated here.
  */
 export function MachineFacingVisual() {
   return (
-    <section className="flex flex-col gap-4 rounded-lg border border-dashed border-neutral-300 p-4 dark:border-neutral-700">
-      <div>
-        <h2 className="font-semibold">Beyond a Human Customer</h2>
-        <p className="text-sm text-neutral-500">
-          Illustrative -- no machine-facing commerce endpoint exists in this build.
-        </p>
+    <section className="flex flex-col gap-4 rounded-lg border border-neutral-200 p-4 dark:border-neutral-800">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="font-semibold">Beyond a Human Customer</h2>
+          <p className="text-sm text-neutral-500">
+            AgentGuard also gates an external AI buyer -- not just this store&apos;s own
+            shopping agent.
+          </p>
+        </div>
+        <Link
+          href="/dashboard/machine-commerce"
+          className="shrink-0 rounded border border-neutral-300 px-3 py-2 text-sm font-medium text-neutral-900 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-100 dark:hover:bg-neutral-900"
+        >
+          🤖 Machine Commerce →
+        </Link>
       </div>
 
       <div className="flex flex-col items-center gap-1">
         <Box label="🤖 AI BUYER" detail="an external agent, not this store's shopping assistant" />
         <Arrow />
-        <Box label="MACHINE COMMERCE API" detail="a hypothetical agent-facing surface" dashed />
+        <Box label="MACHINE COMMERCE API" detail="apps/api/routes/commerce.py -- a real endpoint" strong />
         <Arrow />
         <Box label="🛡 AGENTGUARD" detail="the same evaluate() path this page's data comes from" strong />
         <Arrow />

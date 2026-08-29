@@ -49,6 +49,16 @@ class Settings(BaseSettings):
     # keys above.
     dashboard_token: str | None = None
 
+    # Machine-facing commerce API (apps/api/routes/commerce.py). A distinct
+    # credential from dashboard_token above -- proves "this caller is a
+    # registered machine client of the commerce API", a different claim
+    # from "this caller is the merchant" (dashboard_token) or "this caller
+    # owns this cart" (a session token). Read only by apps/api/auth.py's
+    # require_machine_client. Same isolation discipline as every other
+    # secret in this file: never logged, never returned to a response body,
+    # never passed to the AI agent.
+    machine_api_token: str | None = None
+
 
 @lru_cache
 def get_settings() -> Settings:

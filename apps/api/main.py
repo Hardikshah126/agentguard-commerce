@@ -11,7 +11,8 @@ import logging
 from fastapi import FastAPI
 
 from apps.api.routes import (
-    agent, cart, catalog, checkout, dashboard, health, payments, security_lab, session, webhooks,
+    agent, cart, catalog, checkout, commerce, dashboard, health, payments, security_lab, session,
+    webhooks,
 )
 
 # Minimal logging config so INFO-level records (e.g.
@@ -34,3 +35,4 @@ app.include_router(agent.router)
 app.include_router(webhooks.router)
 app.include_router(dashboard.router)
 app.include_router(security_lab.router)
+app.include_router(commerce.router)

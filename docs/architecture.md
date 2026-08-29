@@ -229,6 +229,66 @@ route. See AD-02.
 
 ---
 
+## 5a. Machine-facing commerce clients
+
+`apps/api/routes/commerce.py` (`/commerce/*`) lets an external AI agent — not this
+merchant's own shopping agent, and not a human's browser — act as a real client of the
+same commerce system:
+
+```text
+External AI Agent
+   ↓
+POST /commerce/session, /commerce/cart, /commerce/cart/{id}/items,
+  /commerce/cart/{id}/confirm, /commerce/cart/{id}/pay
+   ↓
+the EXISTING services.session/cart/checkout/payments functions
+   ↓
+services/agentguard/evaluate.py (the same one door, unchanged)
+   ↓
+services/payments/razorpay_client.py (the same one client, unchanged)
+```
+
+This is additive, not a parallel architecture:
+
+- The external AI is **untrusted**, exactly like the in-process shopping agent (§4) — its
+  `requested_amount_paise` on `/commerce/cart/{id}/pay` is comparison-only, never
+  authoritative, via the same `create_payment()` every other caller uses (AD-02/AD-03).
+- **AgentGuard remains the single authorization boundary.** `/commerce/*` introduces no
+  second `evaluate()`, no second decision model, no `REVIEW` state.
+- **Machine commerce reuses the existing checkout/payment services** — `create_cart`,
+  `add_item`, `create_confirmation`, `create_payment` are called unmodified; no route in
+  this file runs its own SQL against `orders`, `products`, or `guard_decisions`.
+- **Razorpay stays behind the existing payment service.** `commerce.py` never imports the
+  raw SDK and never calls `razorpay_client.create_order` itself — its `get_create_order()`
+  dependency-injection default (identical in shape to `payments.py`'s own) exists only to
+  hand `create_payment()` its already-injectable parameter, the same override point
+  `apps/api/routes/payments.py` and `services/security_lab/service.py` already use. See
+  `tests/payments/test_single_razorpay_path.py`'s repo-wide structural proof.
+- **No second payment path exists.** `POST /payments/create` (human-facing),
+  `services/agent/tools.py`'s `request_payment` (the in-process shopping agent), and
+  `POST /commerce/cart/{id}/pay` (an external AI) are three callers of the exact same
+  `services/payments/service.py::create_payment()` function.
+
+**Auth is additive, not a new system** (see `security.md` §2's AD-09 note that a
+network-reachable agent integration would eventually need real service-to-service auth):
+every `/commerce/*` route requires `MACHINE_API_TOKEN` (header `X-Machine-Token`,
+`apps/api/auth.py`'s `require_machine_client`) — proves the caller is a registered
+machine client of the API at all, checked the same constant-time way as
+`DASHBOARD_TOKEN`/`require_merchant`. The four routes that touch a specific cart
+additionally require an ordinary session bearer token (`require_session`, `Authorization`
+header) obtained from `POST /commerce/session` — the same guest-session model §2's table
+already describes, not a new credential type. The two headers are independent: a machine
+token proves "this is an authorized machine client"; a session token proves "this client
+owns this cart" — neither substitutes for the other.
+
+**Deliberately not built:** `guard_decisions`/`audit_logs` do not gain a
+machine-vs-human origin column — no schema change was made for this upgrade (see the
+Machine-Facing Commerce API upgrade's own report for why). The merchant Command Center's
+"Machine Commerce" entry point therefore links to a live demo rather than showing
+historical machine-commerce analytics that don't exist yet.
+
+---
+
 ## 6. What changed vs. the original PRD architecture, and why
 
 | PRD proposal | This architecture | Reason |

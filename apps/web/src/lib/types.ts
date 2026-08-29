@@ -371,3 +371,26 @@ export interface OrderDetail {
   confirmed_at: string | null;
   audit_events: OrderAuditEvent[];
 }
+
+/**
+ * Machine-facing commerce API upgrade -- mirrors apps/api/schemas/
+ * commerce.py's MachinePaymentAllowOut/MachinePaymentBlockOut plus the
+ * real product/cart/confirmation data collected along the way by
+ * api/dashboard/machine-commerce/run/route.ts's deterministic "External
+ * AI Buyer" demo client. Every field here is copied from a real backend
+ * response -- this type describes data, never a decision this frontend
+ * makes itself.
+ */
+export interface MachineCommerceResult {
+  mode: "normal" | "attack";
+  product: { id: string; name: string; price_paise: number };
+  cart_id: string;
+  confirmed_amount_paise: number;
+  requested_amount_paise: number;
+  decision: "ALLOW" | "BLOCK";
+  checks: Record<AgentGuardCheckName, "PASS" | "FAIL">;
+  reasons: string[];
+  razorpay_called: boolean;
+  order_id: string | null;
+  difference_paise: number | null;
+}

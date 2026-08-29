@@ -54,6 +54,15 @@ ALLOWED_CREATE_ORDER_CALLERS = {
     # independently by tests/security_lab/test_service.py's own
     # test_module_never_imports_razorpay_client_directly.
     REPO_ROOT / "services" / "security_lab" / "service.py",
+    # Machine-facing commerce API (upgrade task): apps/api/routes/commerce.py
+    # has its own get_create_order() dependency-injection default, an exact
+    # copy of apps/api/routes/payments.py's own override point (so tests can
+    # replace it the same way) -- it imports razorpay_client.create_order
+    # only to hand it to services.payments.service.create_payment() as that
+    # function's existing injectable parameter, never calling it itself. See
+    # test_apps_api_routes_commerce_calls_create_payment_not_razorpay_directly
+    # below for the same direct proof payments.py already has.
+    REPO_ROOT / "apps" / "api" / "routes" / "commerce.py",
 }
 
 
@@ -106,6 +115,16 @@ def test_apps_api_routes_payments_calls_create_payment_not_razorpay_directly():
     on the ALLOW branch only."""
     payments_route_path = REPO_ROOT / "apps" / "api" / "routes" / "payments.py"
     content = payments_route_path.read_text(encoding="utf-8")
+    assert "payments_service.create_payment" in content
+    assert "razorpay_client.create_order(" not in content
+    assert not RAW_SDK_PATTERN.search(content)
+
+
+def test_apps_api_routes_commerce_calls_create_payment_not_razorpay_directly():
+    """Same proof as the payments.py check above, for the machine-facing
+    route -- a second HTTP caller of the same one door, not a second door."""
+    commerce_route_path = REPO_ROOT / "apps" / "api" / "routes" / "commerce.py"
+    content = commerce_route_path.read_text(encoding="utf-8")
     assert "payments_service.create_payment" in content
     assert "razorpay_client.create_order(" not in content
     assert not RAW_SDK_PATTERN.search(content)
