@@ -18,6 +18,19 @@ razorpay>=1.4,<2
 # git history for both migration reports.
 groq>=1.7,<2
 
+# External AI / MCP commerce upgrade (apps/mcp/server.py) -- the official
+# Anthropic-maintained Model Context Protocol Python SDK. We only use its
+# stdio transport (apps/mcp/server.py runs FastMCP.run(), default
+# transport) to expose the existing /commerce/* API to an MCP-capable
+# client such as Claude Desktop -- the SSE/Streamable-HTTP transport and
+# its own web-server dependencies are never invoked. sse-starlette is
+# pinned below <3 (mcp's own constraint is an unbounded sse-starlette>=1.6.1)
+# purely to stop pip's resolver from pulling in a newer sse-starlette that
+# requires starlette>=0.49, which conflicts with FastAPI's own
+# starlette<0.47 pin above -- confirmed via `pip check` after pinning.
+mcp>=1.2,<2
+sse-starlette<3
+
 # Testing
 pytest>=8.3,<9
 httpx>=0.27,<1

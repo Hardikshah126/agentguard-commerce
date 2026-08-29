@@ -289,6 +289,70 @@ historical machine-commerce analytics that don't exist yet.
 
 ---
 
+## 5b. External AI / MCP Commerce
+
+`apps/mcp/` adds a [Model Context Protocol](https://modelcontextprotocol.io) interface
+so a genuinely external MCP-capable AI client (Claude Desktop or an equivalent) can
+discover and transact with this merchant directly:
+
+```text
+External AI (MCP client)
+   ↓
+apps/mcp/server.py  (FastMCP tools: search_products, get_product,
+                      create_shopping_session, create_cart, add_to_cart,
+                      confirm_cart, request_payment)
+   ↓
+apps/mcp/client.py  (plain HTTP calls, X-Machine-Token + session bearer token)
+   ↓
+the EXISTING /commerce/* API (§5a above, entirely unmodified)
+   ↓
+AgentGuard → Razorpay (unmodified)
+```
+
+**The MCP interface is a client adapter, not an authorization layer.** `apps/mcp/`
+imports no `services.*` module, no database driver, and no Razorpay client at all —
+`apps/mcp/client.py` is a plain `httpx` HTTP client of `/commerce/*`, and
+`apps/mcp/server.py`'s tools are one-to-one wrappers over it. Every "the AI cannot X"
+property in §5a holds here for the same reason: there is nothing in this layer capable
+of bypassing `/commerce/*`. See `tests/payments/test_single_razorpay_path.py`'s
+`test_apps_mcp_never_imports_razorpay_or_calls_create_order_directly` for the
+structural proof.
+
+`request_payment`'s own tool description states the security model in the words the
+calling AI actually reads: *"This requests payment... The amount supplied by the AI is
+untrusted... You cannot authorize your own payment, and you cannot choose the amount
+that actually gets charged."* The tool never promises success — it returns the real
+`ALLOW`/`BLOCK` response `/commerce/cart/{id}/pay` produced, unchanged.
+
+**Session model preserved, not weakened for the demo:** `create_shopping_session` calls
+the same `services.session.service.create_session()` every human session uses, and its
+raw bearer token is kept inside the MCP server process (keyed by the non-secret
+`session_id` returned to the AI) — never handed to the calling AI's context. The
+existing customer-confirmation model (§1, `confirm_cart` → `checkout_service.
+create_confirmation`) is not bypassed or shortened for this integration.
+
+**Honest MVP limitations, stated explicitly rather than implied away:**
+
+- **Tested client:** a scripted MCP client (`scripts/mcp_manual_demo.py`, using the
+  official `mcp` Python SDK's client APIs) driving the real stdio transport and the
+  real running backend — not an actual LLM-driven client. Claude Desktop was not
+  installed on, and could not be installed or driven from, the environment this was
+  built in. See `apps/mcp/README.md` for exactly what this does and does not prove,
+  and how to verify the Claude-Desktop-specific part yourself.
+- **Transport:** stdio only. The SSE/Streamable-HTTP transports FastMCP also supports
+  are never invoked.
+- **Payment completion still needs a browser.** `request_payment`'s `ALLOW` response
+  means AgentGuard approved the request and a real Razorpay order now exists — it does
+  not mean the customer has paid. Razorpay Test Mode checkout is a browser-based flow
+  in this project (§1); the external AI can *request* payment autonomously, but cannot
+  *complete* it without a human finishing checkout in a browser, the same limitation
+  the human-facing flow already has.
+- **Not ACP/AP2/x402-compliant.** This is a small, project-specific MCP adapter over
+  an existing REST API, not an implementation of any of those emerging agent-commerce
+  protocols. No claim of compliance with any of them is made anywhere in this project.
+
+---
+
 ## 6. What changed vs. the original PRD architecture, and why
 
 | PRD proposal | This architecture | Reason |

@@ -9,6 +9,14 @@ import { MachineCommerceRunner } from "@/components/dashboard/MachineCommerceRun
  * AgentGuard boundary the human customer flow uses. Every run below hits
  * the real backend (api/dashboard/machine-commerce/run/route.ts) --
  * nothing here is a frontend animation over a scripted result.
+ *
+ * External AI / MCP Integration upgrade: added the "Connect an external
+ * AI client" section below, honestly scoped -- MACHINE_API_TOKEN is never
+ * rendered here (this is a Server Component; the value never reaches this
+ * page's HTML or any client-side code, matching every other secret in
+ * this project), and the copy does not claim Claude Desktop was actually
+ * exercised from this page, because it wasn't -- see apps/mcp/README.md
+ * for exactly what was and wasn't verified.
  */
 export default function MachineCommercePage() {
   return (
@@ -43,6 +51,33 @@ export default function MachineCommercePage() {
       </section>
 
       <MachineCommerceRunner />
+
+      <section className="flex flex-col gap-3 rounded-lg border border-dashed border-neutral-300 p-4 dark:border-neutral-700">
+        <h2 className="font-semibold">Connect an external AI client</h2>
+        <p className="text-sm text-neutral-500">
+          The buttons above run a deterministic demo client against the real backend. This
+          merchant also exposes a real{" "}
+          <a
+            href="https://modelcontextprotocol.io"
+            className="underline"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Model Context Protocol
+          </a>{" "}
+          interface (<code className="font-mono text-xs">apps/mcp/server.py</code>) so a
+          genuinely external, MCP-capable AI client -- Claude Desktop or an equivalent -- can
+          discover and transact with this merchant on its own, through the same AgentGuard
+          boundary.
+        </p>
+        <p className="text-sm text-neutral-500">
+          Setup instructions (including the Claude Desktop config) live in{" "}
+          <code className="font-mono text-xs">apps/mcp/README.md</code> -- run from your own
+          machine, using your own local <code className="font-mono text-xs">MACHINE_API_TOKEN</code>.
+          Nothing on this page ever holds or transmits that token; it is a server-side-only
+          credential.
+        </p>
+      </section>
     </main>
   );
 }

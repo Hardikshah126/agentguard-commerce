@@ -128,3 +128,28 @@ def test_apps_api_routes_commerce_calls_create_payment_not_razorpay_directly():
     assert "payments_service.create_payment" in content
     assert "razorpay_client.create_order(" not in content
     assert not RAW_SDK_PATTERN.search(content)
+
+
+def test_apps_mcp_never_imports_razorpay_or_calls_create_order_directly():
+    """External AI / MCP Integration upgrade: apps/mcp/client.py and
+    apps/mcp/server.py must reach Razorpay only by being an HTTP client of
+    apps/api/routes/commerce.py's own POST /commerce/cart/{id}/pay --
+    itself already proven above to call create_payment(), not Razorpay,
+    directly. Explicit here (not just relying on _all_app_python_files()'s
+    generic directory walk silently covering apps/mcp/*.py) so this
+    specific "MCP cannot directly call Razorpay" property has its own
+    permanent, readable proof, per the MCP task's own section 16
+    instruction that this become part of the project's existing
+    single-Razorpay-path protection."""
+    for filename in ("client.py", "server.py"):
+        content = (REPO_ROOT / "apps" / "mcp" / filename).read_text(encoding="utf-8")
+        # "create_order" absent at all means neither the real function nor
+        # a look-alike is ever called -- same precise-call-syntax check
+        # test_apps_api_routes_payments_calls_create_payment_not_razorpay_directly
+        # above uses ("razorpay_client.create_order(" not in content), just
+        # simplified to "absent entirely" since these two files have no
+        # legitimate reason to mention create_order at all, unlike
+        # payments.py/commerce.py's own get_create_order() override point.
+        assert "create_order" not in content
+        assert "razorpay_client.create_order(" not in content
+        assert not RAW_SDK_PATTERN.search(content)
