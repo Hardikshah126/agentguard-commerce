@@ -249,6 +249,41 @@ def test_real_groq_end_to_end_against_seeded_catalog(db_connection):
         assert isinstance(product["price_paise"], int)
 
 
+def test_real_groq_reply_never_contains_a_raw_markdown_table(db_connection):
+    """Customer-facing shopping UX polish: the reported defect was the
+    real model dumping a raw Markdown table ("| Shoe | Brand | Price |
+    ...") into chat -- apps/web/src/components/ChatPanel.tsx renders
+    this text completely unescaped (confirmed by inspection: a plain
+    React text child, no markdown parser anywhere in the chain), so
+    whatever the model writes is exactly what the customer sees. This is
+    the only test that can actually prove the SYSTEM_PROMPT edit fixes
+    the real, reported problem -- a structural assertion on the prompt's
+    own text (tests/agent/test_system_prompt.py) proves the instruction
+    exists, not that a real model obeys it."""
+    _require_groq_key()
+
+    client = TestClient(app)
+    response = client.post("/agent/chat", json={
+        "message": "I need a running shoe under Rs 5,000 but I don't want black.",
+    })
+    assert response.status_code == 200
+    reply = response.json()["reply"]
+    assert reply, "real agent returned no final text response"
+
+    # Found for real during manual verification of this exact fix: a
+    # single "|" used as an inline field separator ("Price: X | Color: Y")
+    # is still database-shaped even though it isn't a full multi-row
+    # table -- the prompt now bans any "|" character at all, not just a
+    # two-pipe table-row shape.
+    assert "|" not in reply, f"reply still contains a pipe character: {reply!r}"
+    assert "```" not in reply, "reply contains a raw Markdown code block"
+    # ChatPanel.tsx renders the reply as unescaped plain text -- "**bold**"
+    # would show up as literal asterisks to the customer. Caught for real
+    # during manual verification of this exact fix (a real Groq reply used
+    # ** before the prompt explicitly banned it).
+    assert "**" not in reply, "reply contains raw Markdown bold syntax that will render as literal asterisks"
+
+
 def test_real_groq_preference_refinement_across_turns(db_connection):
     """Multi-turn refinement against the real Groq API: initial query,
     then a follow-up preference change in the same session -- confirms

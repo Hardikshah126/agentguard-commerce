@@ -55,10 +55,18 @@ def test_razorpay_is_only_opened_after_awaiting_the_real_fetch_response():
     """openRazorpayCheckout must be textually positioned after the awaited
     fetch call resolves into `data`, never before it -- proves the
     checkpoint's animation/timing logic cannot race ahead of the real
-    backend response."""
+    backend response.
+
+    There are exactly two real call sites, and both open Razorpay only
+    once a real ALLOW decision is already in hand:
+      1. handlePay: openRazorpayCheckout(data)   -- after the awaited fetch
+      2. the "checkout was dismissed, try again" button:
+         openRazorpayCheckout(result)           -- rendered only in the
+         "allow" phase, i.e. after that same fetch already returned ALLOW.
+    """
     fetch_await_index = PAYMENT_PANEL.index("const data: PaymentResult = await response.json();")
     call_sites = _only_call_sites(PAYMENT_PANEL, "openRazorpayCheckout")
-    assert len(call_sites) == 1, f"expected exactly one real call site, found {len(call_sites)}"
+    assert len(call_sites) == 2, f"expected exactly two real call sites, found {len(call_sites)}"
 
     call_index = PAYMENT_PANEL.index("openRazorpayCheckout(data);")
     assert call_index > fetch_await_index, (
@@ -67,8 +75,8 @@ def test_razorpay_is_only_opened_after_awaiting_the_real_fetch_response():
 
 
 def test_razorpay_open_call_is_guarded_by_a_real_allow_decision_check():
-    """The one real call site must be inside an `if (data.decision ===
-    "ALLOW")` block -- not inside a BLOCK branch, not unconditional."""
+    """Every openRazorpayCheckout call site must be gated on a real ALLOW
+    decision -- not inside a BLOCK branch, not unconditional."""
     call_index = PAYMENT_PANEL.index("openRazorpayCheckout(data);")
     guard_index = PAYMENT_PANEL.index('if (data.decision === "ALLOW") {')
     assert guard_index < call_index, "the ALLOW guard must appear before the call site"
@@ -77,6 +85,15 @@ def test_razorpay_open_call_is_guarded_by_a_real_allow_decision_check():
     # is not reachable from a BLOCK path.
     between = PAYMENT_PANEL[guard_index:call_index]
     assert '"BLOCK"' not in between
+
+    # The second call site (dismissed-checkout recovery) is guarded by a
+    # result?.decision === "ALLOW" check on the same line.
+    recovery_call_index = PAYMENT_PANEL.index("openRazorpayCheckout(result)")
+    recovery_line = PAYMENT_PANEL[
+        PAYMENT_PANEL.rindex("\n", 0, recovery_call_index) + 1
+        : PAYMENT_PANEL.index("\n", recovery_call_index)
+    ]
+    assert 'result?.decision === "ALLOW"' in recovery_line
 
 
 # --- 2: BLOCK never opens Razorpay ------------------------------------------
@@ -115,6 +132,78 @@ def test_demo_override_field_only_ever_populates_the_request_body_field():
     lines = PAYMENT_PANEL.splitlines()
     call_line = lines[call_sites[0]]
     assert "requested_amount_paise: resolveRequestedAmountPaise()" in call_line
+
+
+# --- 3b: a decided ALLOW never falls back to the Pay-Now / demo-field form ---
+#
+# Regression (final-demo prep): after a real ALLOW the cart is LOCKED and
+# a real order exists. AgentGuard.evaluate() keys idempotency on (cart_id,
+# cart_version), so any second POST /payments/create for that same cart --
+# even one carrying a different, manipulated requested_amount_paise from
+# the demo-mismatch field -- is short-circuited to the cached ALLOW
+# without re-running cart_integrity. So the UI must NOT offer a path from
+# a decided ALLOW back to the "idle" Pay-Now form (which re-shows the demo
+# field): the only recovery to a state where a new requested amount can
+# actually be evaluated is handleReconfirmAndRetry(), which mints a FRESH
+# confirmation first.
+
+def _allow_phase_jsx(source: str) -> str:
+    start = source.index('checkpointPhase === "allow" && (')
+    end = source.index('checkpointPhase === "block" && (', start)
+    return source[start:end]
+
+
+def test_dismissed_checkout_try_again_reopens_the_existing_order_not_a_fresh_payment():
+    """The post-ALLOW "Checkout was closed" recovery button must re-open
+    the Razorpay checkout for the order this ALLOW already produced
+    (openRazorpayCheckout(result)) -- never reset checkpointPhase back to
+    "idle" and let a fresh POST /payments/create be issued for an
+    already-decided cart."""
+    allow_jsx = _allow_phase_jsx(PAYMENT_PANEL)
+    assert "openRazorpayCheckout(result)" in allow_jsx, (
+        'the "Try again" button after a dismissed checkout must re-open the '
+        "existing order via openRazorpayCheckout(result)"
+    )
+
+
+def test_allow_phase_ui_never_returns_to_the_idle_pay_now_form():
+    """No control rendered for a decided ALLOW may set checkpointPhase to
+    "idle" -- that state re-renders the demo-mismatch field + a fresh "Pay
+    Now" bound to a cart AgentGuard has already decided, where a
+    re-entered amount is silently ignored."""
+    allow_jsx = _allow_phase_jsx(PAYMENT_PANEL)
+    assert 'setCheckpointPhase("idle")' not in allow_jsx
+
+
+def test_reconfirm_flow_reconfirms_the_cart_before_returning_to_idle():
+    """The BLOCK-path recovery (handleReconfirmAndRetry) is the one place
+    the panel returns to the "idle" Pay-Now form as a deliberate recovery
+    -- and it must POST a fresh /checkout/{cart}/confirm FIRST. That fresh
+    confirmation (new cart-version-scoped guard_decisions key) is what
+    makes the subsequent Pay-Now a genuinely new AgentGuard evaluation
+    rather than an idempotent replay of the prior decision."""
+    reconfirm_start = PAYMENT_PANEL.index("async function handleReconfirmAndRetry(")
+    reconfirm_end = PAYMENT_PANEL.index("\n  return (", reconfirm_start)
+    reconfirm_body = PAYMENT_PANEL[reconfirm_start:reconfirm_end]
+
+    assert "/api/checkout/" in reconfirm_body and "/confirm`" in reconfirm_body
+    confirm_call = reconfirm_body.index("/api/checkout/")
+    idle_reset = reconfirm_body.index('setCheckpointPhase("idle")')
+    assert confirm_call < idle_reset, "must reconfirm the cart BEFORE resetting to the Pay-Now form"
+
+
+def test_the_only_other_idle_reset_is_the_fetch_failure_path_with_no_decision():
+    """Besides handleReconfirmAndRetry, the only setCheckpointPhase("idle")
+    is handlePay's catch block -- a fetch that threw before any
+    ALLOW/BLOCK decision came back (network error, non-2xx). Returning to
+    idle there is correct: nothing was decided, nothing is locked from
+    this attempt. It must sit next to setError(...), not next to a parsed
+    decision."""
+    catch_idx = PAYMENT_PANEL.index('setCheckpointPhase("idle");\n      setError(')
+    # The parsed-decision handling (setResult / phase -> allow|block) must
+    # come BEFORE this catch, never after it.
+    decision_idx = PAYMENT_PANEL.index("const data: PaymentResult = await response.json();")
+    assert decision_idx < catch_idx
 
 
 # --- 4 & 5: displayed checks come from the backend; nothing is computed ----

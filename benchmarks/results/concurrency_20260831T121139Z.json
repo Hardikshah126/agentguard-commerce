@@ -1,0 +1,1422 @@
+{
+  "benchmark": "concurrency (B4)",
+  "measurement_type": "DIRECT BACKEND -- N threads x N psycopg connections calling payments_service.create_payment() simultaneously (threading.Barrier) against ONE shared confirmed cart; Razorpay create_order = counting fake",
+  "mechanism_under_test": [
+    "_lock_cart(): atomic conditional UPDATE carts SET status='LOCKED' WHERE status='ACTIVE' (rowcount==0 -> CartLockConflictError)",
+    "guard_decisions.idempotency_key UNIQUE constraint (AD-07) -- racing loser catches UniqueViolation and returns the winner's row",
+    "orders row created once per guard_decision; true duplicates looked up by guard_decision_id (no 2nd Razorpay call)"
+  ],
+  "started_at": "2026-08-31T12:10:56.400814+00:00",
+  "wall_elapsed_seconds": 43.06781180005055,
+  "iterations_per_level": 12,
+  "levels": [
+    2,
+    5,
+    10,
+    25,
+    50
+  ],
+  "totals": {
+    "iterations": 60,
+    "concurrent_requests_issued": 1104,
+    "duplicate_or_unsafe_payment_state_transitions": 0,
+    "iterations_flagged_unsafe_or_invalid": 0,
+    "unexpected_or_db_errors": 0,
+    "invariant_held_for_all_iterations": true
+  },
+  "by_level": {
+    "2": {
+      "iterations": 12,
+      "total_concurrent_requests": 24,
+      "iterations_with_exactly_one_order": 12,
+      "iterations_with_exactly_one_ALLOW_decision_row": 12,
+      "iterations_with_exactly_one_razorpay_call": 12,
+      "total_duplicate_orders": 0,
+      "total_unexpected_BLOCK": 0,
+      "total_unexpected_exceptions": 0,
+      "total_safe_loser_rejections": 12,
+      "iterations_flagged_unsafe_or_invalid": 0
+    },
+    "5": {
+      "iterations": 12,
+      "total_concurrent_requests": 60,
+      "iterations_with_exactly_one_order": 12,
+      "iterations_with_exactly_one_ALLOW_decision_row": 12,
+      "iterations_with_exactly_one_razorpay_call": 12,
+      "total_duplicate_orders": 0,
+      "total_unexpected_BLOCK": 0,
+      "total_unexpected_exceptions": 0,
+      "total_safe_loser_rejections": 48,
+      "iterations_flagged_unsafe_or_invalid": 0
+    },
+    "10": {
+      "iterations": 12,
+      "total_concurrent_requests": 120,
+      "iterations_with_exactly_one_order": 12,
+      "iterations_with_exactly_one_ALLOW_decision_row": 12,
+      "iterations_with_exactly_one_razorpay_call": 12,
+      "total_duplicate_orders": 0,
+      "total_unexpected_BLOCK": 0,
+      "total_unexpected_exceptions": 0,
+      "total_safe_loser_rejections": 108,
+      "iterations_flagged_unsafe_or_invalid": 0
+    },
+    "25": {
+      "iterations": 12,
+      "total_concurrent_requests": 300,
+      "iterations_with_exactly_one_order": 12,
+      "iterations_with_exactly_one_ALLOW_decision_row": 12,
+      "iterations_with_exactly_one_razorpay_call": 12,
+      "total_duplicate_orders": 0,
+      "total_unexpected_BLOCK": 0,
+      "total_unexpected_exceptions": 0,
+      "total_safe_loser_rejections": 288,
+      "iterations_flagged_unsafe_or_invalid": 0
+    },
+    "50": {
+      "iterations": 12,
+      "total_concurrent_requests": 600,
+      "iterations_with_exactly_one_order": 12,
+      "iterations_with_exactly_one_ALLOW_decision_row": 12,
+      "iterations_with_exactly_one_razorpay_call": 12,
+      "total_duplicate_orders": 0,
+      "total_unexpected_BLOCK": 0,
+      "total_unexpected_exceptions": 0,
+      "total_safe_loser_rejections": 588,
+      "iterations_flagged_unsafe_or_invalid": 0
+    }
+  },
+  "per_iteration": [
+    {
+      "n_requests": 2,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 1,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 1,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 2,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 1,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 1,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 2,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 1,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 1,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 2,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 1,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 1,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 2,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 1,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 1,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 2,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 1,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 1,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 2,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 1,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 1,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 2,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 1,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 1,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 2,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 1,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 1,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 2,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 1,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 1,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 2,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 1,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 1,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 2,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 1,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 1,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 5,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 4,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 4,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 5,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 4,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 4,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 5,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 4,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 4,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 5,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 4,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 4,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 5,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 4,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 4,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 5,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 4,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 4,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 5,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 4,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 4,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 5,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 4,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 4,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 5,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 4,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 4,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 5,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 4,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 4,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 5,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 4,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 4,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 5,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 4,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 4,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 10,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 9,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 9,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 10,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 9,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 9,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 10,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 9,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 9,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 10,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 9,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 9,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 10,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 9,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 9,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 10,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 9,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 9,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 10,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 9,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 9,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 10,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 9,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 9,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 10,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 9,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 9,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 10,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 9,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 9,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 10,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 9,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 9,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 10,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 9,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 9,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 25,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 24,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 24,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 25,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 24,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 22,
+        "CartNotReadyError": 2,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 25,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 24,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 24,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 25,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 24,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 24,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 25,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 24,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 24,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 25,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 24,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 23,
+        "CartNotReadyError": 1,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 25,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 24,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 23,
+        "CartNotReadyError": 1,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 25,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 24,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 24,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 25,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 24,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 23,
+        "CartNotReadyError": 1,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 25,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 24,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 23,
+        "CartNotReadyError": 1,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 25,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 24,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 24,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 25,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 24,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 24,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 50,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 49,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 48,
+        "CartNotReadyError": 1,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 50,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 49,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 45,
+        "CartNotReadyError": 4,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 50,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 49,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 45,
+        "CartNotReadyError": 4,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 50,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 49,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 29,
+        "CartNotReadyError": 20,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 50,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 49,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 43,
+        "CartNotReadyError": 6,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 50,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 49,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 28,
+        "CartNotReadyError": 20,
+        "RazorpayOrderCreationError(already being created)": 1
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 50,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 49,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 45,
+        "CartNotReadyError": 4,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 50,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 49,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 44,
+        "CartNotReadyError": 5,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 50,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 49,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 48,
+        "CartNotReadyError": 1,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 50,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 49,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 38,
+        "CartNotReadyError": 11,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 50,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 49,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 42,
+        "CartNotReadyError": 7,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    },
+    {
+      "n_requests": 50,
+      "returned_ALLOW": 1,
+      "returned_BLOCK": 0,
+      "safe_loser_rejections": 49,
+      "safe_loser_breakdown": {
+        "CartLockConflictError": 49,
+        "CartNotReadyError": 0,
+        "RazorpayOrderCreationError(already being created)": 0
+      },
+      "unexpected_exceptions": [],
+      "razorpay_create_order_calls": 1,
+      "orders_rows_for_cart": 1,
+      "distinct_order_ids": 1,
+      "distinct_order_ids_returned_by_ALLOW_threads": 1,
+      "guard_decisions_by_decision": {
+        "ALLOW": 1
+      },
+      "cart_status_after": "LOCKED",
+      "duplicate_orders": 0,
+      "unsafe_or_invalid": false
+    }
+  ],
+  "products_restored_after": [],
+  "bench_rows_deleted_after": {
+    "orders": 60,
+    "guard_decisions": 60,
+    "customer_confirmations": 60,
+    "cart_items": 60,
+    "carts": 60,
+    "audit_logs": 0,
+    "sessions": 60,
+    "customers": 60
+  }
+}

@@ -30,20 +30,15 @@ from apps.api.config import get_settings  # noqa: E402
 
 import psycopg  # noqa: E402
 
-# Images: local SVG placeholders under apps/web/public/products/ (Upgrade
-# task section 10 -- corrected from Day 11.5's original JPEG placeholders,
-# generated once via a local, offline script (not committed) and
-# referenced here the exact same way seed_day1.py's PRODUCTS list
-# references its own images -- a root-relative "/products/<file>.svg"
-# path, served by Next.js's static file serving, rendered by
-# apps/web/src/components/ProductCard.tsx's plain <img> tag (SVG, not
-# next/image -- see that component's own comment for why). These are
-# honest flat-design placeholder graphics (product name + category as
-# vector text on a solid background), not real product photography --
-# documented as such in the Day 11.5 report; see that report for why (no
-# real photography or licensed stock imagery is available in this
-# environment, and inserting unlicensed third-party image URLs was
-# explicitly avoided rather than risked).
+# Images: real product photography under apps/web/public/products/ (real
+# photos added post-Upgrade, replacing this list's prior SVG flat-design
+# placeholders -- see git history for the "Upgrade task section 10" commit
+# that first corrected these from Day 11.5's original JPEG placeholders
+# to SVGs, and the commit after it that replaced those SVGs with these
+# real photos). Referenced here the exact same way seed_day1.py's
+# PRODUCTS list references its own real photos -- a root-relative
+# "/products/<file>.jpg" path, served by Next.js's static file serving,
+# rendered by apps/web/src/components/ProductCard.tsx's plain <img> tag.
 PRODUCTS = [
     {
         "name": "Nike Pegasus Trainer",
@@ -53,7 +48,7 @@ PRODUCTS = [
         "category": "training_shoes",
         "price_paise": 549_900,  # Rs 5,499
         "stock": 22,
-        "images": ["/products/nike-pegasus-trainer.svg"],
+        "images": ["/products/nike-pegasus-trainer.jpg"],
         "variants": [{"color": "Black/White", "size": ["7", "8", "9", "10", "11"]}],
         "metadata": {"use_case": "daily_training"},
     },
@@ -65,7 +60,7 @@ PRODUCTS = [
         "category": "casual_sneakers",
         "price_paise": 299_900,  # Rs 2,999
         "stock": 30,
-        "images": ["/products/reebok-street-sneaker.svg"],
+        "images": ["/products/reebok-street-sneaker.jpg"],
         "variants": [{"color": "Black", "size": ["7", "8", "9", "10"]}],
         "metadata": {"use_case": "casual"},
     },
@@ -77,7 +72,7 @@ PRODUCTS = [
         "category": "walking_shoes",
         "price_paise": 379_900,  # Rs 3,799
         "stock": 25,
-        "images": ["/products/nike-downshifter-walker.svg"],
+        "images": ["/products/nike-downshifter-walker.jpg"],
         "variants": [{"color": "Grey/White", "size": ["6", "7", "8", "9", "10"]}],
         "metadata": {"use_case": "walking"},
     },
@@ -89,7 +84,7 @@ PRODUCTS = [
         "category": "walking_shoes",
         "price_paise": 349_900,  # Rs 3,499
         "stock": 18,
-        "images": ["/products/puma-flex-walker.svg"],
+        "images": ["/products/puma-flex-walker.jpg"],
         "variants": [{"color": "Black", "size": ["7", "8", "9", "10"]}],
         "metadata": {"use_case": "walking"},
     },
@@ -101,7 +96,7 @@ PRODUCTS = [
         "category": "gym_training",
         "price_paise": 429_900,  # Rs 4,299
         "stock": 12,
-        "images": ["/products/adidas-gym-trainer.svg"],
+        "images": ["/products/adidas-gym-trainer.jpg"],
         "variants": [{"color": "Black/Red", "size": ["7", "8", "9", "10", "11"]}],
         "metadata": {"use_case": "gym"},
     },
@@ -113,7 +108,7 @@ PRODUCTS = [
         "category": "gym_training",
         "price_paise": 499_900,  # Rs 4,999
         "stock": 8,
-        "images": ["/products/under-armour-core-trainer.svg"],
+        "images": ["/products/under-armour-core-trainer.jpg"],
         "variants": [{"color": "Black", "size": ["8", "9", "10", "11"]}],
         "metadata": {"use_case": "gym"},
     },
@@ -125,7 +120,7 @@ PRODUCTS = [
         "category": "casual_sneakers",
         "price_paise": 199_900,  # Rs 1,999
         "stock": 40,
-        "images": ["/products/casual-canvas-sneaker.svg"],
+        "images": ["/products/casual-canvas-sneaker.jpg"],
         "variants": [{"color": "White", "size": ["6", "7", "8", "9", "10"]}],
         "metadata": {"use_case": "casual"},
     },
@@ -137,7 +132,7 @@ PRODUCTS = [
         "category": "running_accessory",
         "price_paise": 44_900,  # Rs 449
         "stock": 35,
-        "images": ["/products/ankle-compression-socks.svg"],
+        "images": ["/products/ankle-compression-socks.jpg"],
         "variants": [{"color": "Black/White", "size": ["S", "M", "L"]}],
         "metadata": {"use_case": "daily_training"},
     },
@@ -149,7 +144,7 @@ PRODUCTS = [
         "category": "gym_accessory",
         "price_paise": 149_900,  # Rs 1,499
         "stock": 4,  # intentionally low stock -- see Day 11.5 report
-        "images": ["/products/gym-duffel-bag.svg"],
+        "images": ["/products/gym-duffel-bag.jpg"],
         "variants": [{"color": "Black", "size": ["One Size"]}],
         "metadata": {"use_case": "gym"},
     },
@@ -161,7 +156,7 @@ PRODUCTS = [
         "category": "gym_equipment",
         "price_paise": 249_900,  # Rs 2,499
         "stock": 3,  # intentionally low stock -- see Day 11.5 report
-        "images": ["/products/adjustable-dumbbell-set.svg"],
+        "images": ["/products/adjustable-dumbbell-set.jpg"],
         "variants": [{"color": "Black", "size": ["5kg"]}],
         "metadata": {"use_case": "gym"},
     },

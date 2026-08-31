@@ -387,10 +387,21 @@ export function PaymentPanel({
               <button
                 type="button"
                 onClick={() => {
-                  setCheckpointPhase("idle");
-                  setResult(null);
-                  setRazorpayOpened(false);
-                  setCheckoutDismissed(false);
+                  // The cart is already LOCKED and this ALLOW already
+                  // carries a real order_id/razorpay_order_id -- "try
+                  // again" means finish paying THAT order, so just re-open
+                  // its Razorpay checkout. It must NOT reset back to the
+                  // "idle" Pay-Now form: from an already-decided cart+
+                  // version a fresh POST /payments/create can only ever
+                  // return this same decision idempotently (AD-07), so
+                  // re-showing the demo mismatch field there would let a
+                  // customer/demo re-enter a different requested amount
+                  // and still see this cached ALLOW -- AgentGuard never
+                  // re-runs cart_integrity against it. Recovering to a
+                  // state where a new amount CAN be evaluated needs a
+                  // fresh confirmation (the BLOCK path's Reconfirm & Try
+                  // Again), not this button.
+                  if (result?.decision === "ALLOW") openRazorpayCheckout(result);
                 }}
                 className="self-start rounded border border-neutral-300 px-4 py-2 text-sm dark:border-neutral-700"
               >

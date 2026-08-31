@@ -134,7 +134,7 @@ export function ChatPanel() {
                   className={
                     message.role === "customer"
                       ? "self-end rounded-lg bg-neutral-900 px-3 py-2 text-sm text-white dark:bg-white dark:text-neutral-900"
-                      : "self-start rounded-lg bg-neutral-100 px-3 py-2 text-sm dark:bg-neutral-800"
+                      : "self-start whitespace-pre-wrap rounded-lg bg-neutral-100 px-3 py-2 text-sm dark:bg-neutral-800"
                   }
                 >
                   {message.text}
