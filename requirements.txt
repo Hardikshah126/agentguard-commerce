@@ -1,7 +1,7 @@
 # Shared across apps/api, database/, and scripts/ — single Python project for
 # this buildathon (see README for rationale: one dependency set, not per-package
 # virtualenvs, to keep a 13-day build simple).
-
+setuptools<82
 fastapi>=0.115,<0.116
 uvicorn[standard]>=0.32,<0.33
 pydantic>=2.9,<3
